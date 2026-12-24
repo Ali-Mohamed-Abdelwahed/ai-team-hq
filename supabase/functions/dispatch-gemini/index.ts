@@ -208,30 +208,51 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         .reverse()
         .map((r: any) => ({ senderName: r.sender_name, body: r.body }));
 
-      const model = env.GEMINI_MODEL || "gemini-2.5-flash";
-      const geminiRes = await fetchFn(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-goog-api-key": env.GEMINI_API_KEY,
+      // النماذج تتقاعد للمستخدمين الجدد دون إنذار في الكود (ثبت حيًا
+      // 2026-12-24: gemini-2.5-flash رجع 404). جرّب الأحدث المجاني ثم
+      // بدائل مجانية عند 404 فقط، ولا تعيد المحاولة على أخطاء المفتاح
+      // أو الحصة حتى لا تحرق المحاولات.
+      const models = [
+        env.GEMINI_MODEL,
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+      ].filter((value, index, list) => value && list.indexOf(value) === index);
+      const requestBody = JSON.stringify(buildGeminiRequest({
+        roomName: room?.name || message.project_id,
+        roomDescription: room?.description || "",
+        roomGoal: room?.goal || "",
+        roomRules: room?.rules || "",
+        recent,
+        aliMessage: message.body,
+      }));
+      let payload: any = {};
+      let lastStatus = 0;
+      let lastMessage = "";
+      let succeeded = false;
+      for (const model of models) {
+        const geminiRes = await fetchFn(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-goog-api-key": env.GEMINI_API_KEY,
+            },
+            body: requestBody,
           },
-          body: JSON.stringify(buildGeminiRequest({
-            roomName: room?.name || message.project_id,
-            roomDescription: room?.description || "",
-            roomGoal: room?.goal || "",
-            roomRules: room?.rules || "",
-            recent,
-            aliMessage: message.body,
-          })),
-        },
-      );
-      const payload = await geminiRes.json().catch(() => ({}));
-      if (!geminiRes.ok) {
-        throw new Error(
-          `Gemini API ${geminiRes.status}: ${payload?.error?.message || "طلب مرفوض"}`,
         );
+        payload = await geminiRes.json().catch(() => ({}));
+        if (geminiRes.ok) {
+          succeeded = true;
+          break;
+        }
+        lastStatus = geminiRes.status;
+        lastMessage = payload?.error?.message || "طلب مرفوض";
+        if (geminiRes.status !== 404) break;
+      }
+      if (!succeeded) {
+        throw new Error(`Gemini API ${lastStatus}: ${lastMessage}`);
       }
       const replyText = extractGeminiText(payload);
       if (!replyText) {
