@@ -1235,10 +1235,38 @@ function workflowTaskFromRow(row) {
 
 // محاكاة RPC تستخدم نفس منطق task-workflow.js؛ ذرية Postgres
 // نفسها من قفل الصف في SQL وتُفحص بنيويًا في task-workflow.test.
-function installTaskRpc(db) {
+function installTaskRpc(db, options = {}) {
   db.rpcCalls = [];
+  db.task_evidence_events = [];
+  db.evidenceSeq = 0;
   db.client.rpc = async (name, args) => {
     db.rpcCalls.push({ name, args: clone(args) });
+    if (name === "record_hq_task_evidence") {
+      if (options.evidenceFails) {
+        return { data: null, error: { message: "record_hq_task_evidence does not exist in schema cache" } };
+      }
+      const task = db.tasks.find((t) => t.id === args.p_attempted_task_id);
+      const event = {
+        id: `evidence-${++db.evidenceSeq}`,
+        task_id: task ? task.id : null,
+        attempted_task_id: args.p_attempted_task_id,
+        project_id: task ? task.project_id : null,
+        actor_seat_id: args.p_actor_seat_id,
+        actor_label: args.p_actor_seat_id,
+        action: args.p_action,
+        outcome: args.p_outcome,
+        error_code: args.p_error_code || "",
+        decision: args.p_decision || "",
+        scope_version: task ? task.scope_version : null,
+        claim_version: args.p_claim_version ?? (task ? task.claim_version : null),
+        artifact_ref: args.p_artifact_ref || (task ? task.artifact_ref : "") || "",
+        artifact_version: args.p_artifact_version || (task ? task.artifact_version : "") || "",
+        summary: args.p_summary || "",
+        occurred_at: new Date(NOW.getTime() + db.evidenceSeq * 1000).toISOString(),
+      };
+      db.task_evidence_events.push(event);
+      return { data: clone(event), error: null };
+    }
     const index = db.tasks.findIndex((t) => t.id === args.p_task_id);
     if (index === -1) return { data: null, error: { message: "task_not_found" } };
     try {
@@ -1304,6 +1332,11 @@ test("task_claim forces seat from matching secret and ignores executor claim", a
   assert.equal(body.task.claimed_by_seat_id, "antigravity");
   assert.equal(body.task.claim_version, 1);
   assert.equal(db.rpcCalls[0].args.p_seat_id, "antigravity");
+  assert.equal(body.evidence_logged, true);
+  assert.equal(body.evidence_event.action, "claim");
+  assert.equal(body.evidence_event.outcome, "success");
+  assert.deepEqual(db.task_evidence_events.map((e) => [e.actor_seat_id, e.action, e.outcome, e.error_code]),
+    [["antigravity", "claim", "success", ""]]);
   assert.equal(body.approval_gate.workspace_path, "D:\\Ali Things\\antigravity-test");
   assert.match(body.approval_gate.rule, /no allow-always/);
 
@@ -1328,7 +1361,12 @@ test("task_claim rejects unapproved execution and double claim", async () => {
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
   }, { "x-bridge-secret": AG_SECRET }), deps(pendingDb));
   assert.equal(res.status, 409);
-  assert.equal((await res.json()).error, "task_not_approved");
+  const pendingBody = await res.json();
+  assert.equal(pendingBody.error, "task_not_approved");
+  assert.equal(pendingBody.evidence_logged, true);
+  assert.equal(pendingBody.evidence_event.error_code, "task_not_approved");
+  assert.deepEqual(pendingDb.task_evidence_events.map((e) => [e.action, e.outcome, e.error_code]),
+    [["claim", "rejected", "task_not_approved"]]);
   assert.equal(pendingDb.tasks[0].claimed_by_seat_id, null);
 
   const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
@@ -1341,7 +1379,13 @@ test("task_claim rejects unapproved execution and double claim", async () => {
     action: "task_claim", seat_id: "muse", task_id: TASK_ID,
   }, auth), deps(db));
   assert.equal(res.status, 409);
-  assert.match((await res.json()).error, /task_assigned_to_other|task_already_claimed/);
+  const doubleBody = await res.json();
+  assert.match(doubleBody.error, /task_assigned_to_other|task_already_claimed/);
+  assert.equal(doubleBody.evidence_logged, true);
+  assert.equal(doubleBody.evidence_event.error_code, doubleBody.error);
+  assert.deepEqual(db.task_evidence_events.map((e) => [e.actor_seat_id, e.action, e.outcome, e.error_code]),
+    [["antigravity", "claim", "success", ""],
+     ["muse", "claim", "rejected", doubleBody.error]]);
   assert.equal(db.tasks[0].claim_version, 1);
 });
 
@@ -1354,6 +1398,18 @@ test("task submit and independent review bind exact artifact version", async () 
   }, agAuth), deps(db));
   assert.equal(res.status, 200);
 
+  // تسليم بنسخة قفل غلط يُرفض ويسجل رفضه قبل التسليم الصحيح.
+  res = await handleRequest(req({
+    action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
+    claim_version: 99, artifact_ref: "commit:abc", artifact_version: "abc123",
+    result_summary: "محاولة مرفوضة لا تدخل ملخص الدليل",
+  }, agAuth), deps(db));
+  assert.equal(res.status, 409);
+  let rejectedSubmit = await res.json();
+  assert.equal(rejectedSubmit.error, "claim_version_mismatch");
+  assert.equal(rejectedSubmit.evidence_logged, true);
+  assert.equal(rejectedSubmit.evidence_event.error_code, "claim_version_mismatch");
+
   res = await handleRequest(req({
     action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
     claim_version: 1, artifact_ref: "commit:abc", artifact_version: "abc123",
@@ -1361,7 +1417,8 @@ test("task submit and independent review bind exact artifact version", async () 
     executor_seat_id: "muse",
   }, agAuth), deps(db));
   assert.equal(res.status, 200);
-  assert.equal(db.rpcCalls.at(-1).args.p_seat_id, "antigravity");
+  assert.equal(db.rpcCalls.filter((c) => c.name === "submit_hq_task_artifact").at(-1).args.p_seat_id,
+    "antigravity");
 
   // المنفذ نفسه لا يراجع، حتى لو ادعى reviewer آخر في الجسم.
   res = await handleRequest(req({
@@ -1370,8 +1427,22 @@ test("task submit and independent review bind exact artifact version", async () 
     artifact_ref: "commit:abc", artifact_version: "abc123",
   }, agAuth), deps(db));
   assert.equal(res.status, 409);
-  assert.equal((await res.json()).error, "reviewer_is_executor");
-  assert.equal(db.rpcCalls.at(-1).args.p_reviewer_seat_id, "antigravity");
+  const selfBody = await res.json();
+  assert.equal(selfBody.error, "reviewer_is_executor");
+  assert.equal(selfBody.evidence_event.error_code, "reviewer_is_executor");
+  assert.equal(db.rpcCalls.filter((c) => c.name === "review_hq_task").at(-1).args.p_reviewer_seat_id,
+    "antigravity");
+
+  // مراجع تالت غير المحدد في البطاقة (muse) يُرفض ويسجل رفضه.
+  res = await handleRequest(req({
+    action: "task_review", seat_id: "instinct-2", task_id: TASK_ID,
+    decision: "go", artifact_ref: "commit:abc", artifact_version: "abc123",
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  const thirdBody = await res.json();
+  assert.equal(thirdBody.error, "reviewer_mismatch");
+  assert.equal(thirdBody.evidence_logged, true);
+  assert.equal(thirdBody.evidence_event.error_code, "reviewer_mismatch");
 
   // GO على نسخة قديمة مرفوض.
   res = await handleRequest(req({
@@ -1379,7 +1450,9 @@ test("task submit and independent review bind exact artifact version", async () 
     decision: "go", artifact_ref: "commit:abc", artifact_version: "old999",
   }, auth), deps(db));
   assert.equal(res.status, 409);
-  assert.equal((await res.json()).error, "review_artifact_version_mismatch");
+  const oldBody = await res.json();
+  assert.equal(oldBody.error, "review_artifact_version_mismatch");
+  assert.equal(oldBody.evidence_event.error_code, "review_artifact_version_mismatch");
 
   res = await handleRequest(req({
     action: "task_review", seat_id: "muse", task_id: TASK_ID,
@@ -1388,9 +1461,24 @@ test("task submit and independent review bind exact artifact version", async () 
   }, auth), deps(db));
   const body = await res.json();
   assert.equal(res.status, 200);
+  assert.equal(body.evidence_logged, true);
   assert.equal(body.task.review_status, "go");
   assert.equal(body.task.reviewed_by_seat_id, "muse");
   assert.equal(body.task.status, "منجزة");
+  assert.deepEqual(db.task_evidence_events.map((e) =>
+    [e.actor_seat_id, e.action, e.outcome, e.error_code, e.artifact_version]),
+  [
+    ["antigravity", "claim", "success", "", ""],
+    ["antigravity", "submit", "rejected", "claim_version_mismatch", "abc123"],
+    ["antigravity", "submit", "success", "", "abc123"],
+    ["antigravity", "review", "rejected", "reviewer_is_executor", "abc123"],
+    ["instinct-2", "review", "rejected", "reviewer_mismatch", "abc123"],
+    ["muse", "review", "rejected", "review_artifact_version_mismatch", "old999"],
+    ["muse", "review", "success", "", "abc123"],
+  ]);
+  assert.ok(db.task_evidence_events.every((e) => e.occurred_at && e.scope_version === 1));
+  assert.ok(db.task_evidence_events.every((e) =>
+    !e.summary.includes("محاولة مرفوضة") && !e.summary.includes("راجعت نفس النسخة")));
 });
 
 test("task actions report missing migration honestly as 503", async () => {
@@ -1406,4 +1494,35 @@ test("task actions report missing migration honestly as 503", async () => {
   assert.equal(res.status, 503);
   assert.equal(body.error, "task_approvals_migration_required");
   assert.match(body.detail, /no task state was changed/);
+  assert.equal(body.evidence_logged, false);
+  assert.equal(body.evidence_warning, "evidence_log_failed");
+});
+
+test("evidence write failure warns without hiding original success or rejection", async () => {
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  installTaskRpc(db, { evidenceFails: true });
+  const agAuth = { "x-bridge-secret": AG_SECRET };
+
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, agAuth), deps(db));
+  let body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.task.claim_version, 1);
+  assert.equal(body.evidence_logged, false);
+  assert.equal(body.evidence_warning, "evidence_log_failed");
+  assert.match(body.evidence_error, /record_hq_task_evidence/);
+  assert.equal(db.task_evidence_events.length, 0);
+
+  res = await handleRequest(req({
+    action: "task_claim", seat_id: "muse", task_id: TASK_ID,
+  }, auth), deps(db));
+  body = await res.json();
+  assert.equal(res.status, 409);
+  assert.match(body.error, /task_assigned_to_other|task_already_claimed/);
+  assert.equal(body.evidence_logged, false);
+  assert.equal(body.evidence_warning, "evidence_log_failed");
+  assert.equal(db.tasks[0].claim_version, 1);
+  assert.equal(db.task_evidence_events.length, 0);
 });
