@@ -1444,6 +1444,85 @@
       return "<div><dt>" + esc(row[0]) + "</dt><dd>" + esc(row[1]) + "</dd></div>";
     }).join("") + "</dl>";
   }
+  function seatNamesById() {
+    var out = {};
+    state.seats.forEach(function (seat) { out[seat.id] = seat.name; });
+    return out;
+  }
+
+  function taskEvidenceHtml(task) {
+    if (!state.taskEvidenceAvailable) {
+      return '<section class="task-evidence task-evidence-unavailable" aria-label="سجل الأدلة الخام">' +
+        '<h4>سجل الأدلة الخام</h4>' +
+        '<p>سجل الأدلة الخام غير مفعّل بعد في قاعدة البيانات. طبّق ' +
+        '<code>supabase/task-evidence.sql</code> في مشروع ai-team-hq أولًا؛ ' +
+        'حتى ذلك لا تُولَّد حزمة مراجعة تدّعي أنها خام، وأي سرد سابق يبقى سردًا لا دليلًا خامًا.</p>' +
+        (state.taskEvidenceError
+          ? '<p class="hint">سبب القراءة الحالي: ' + esc(state.taskEvidenceError) + '</p>' : '') +
+        '</section>';
+    }
+    var events = window.HQTaskEvidence
+      ? window.HQTaskEvidence.eventsForTask(state.taskEvidence, task.id)
+      : state.taskEvidence.filter(function (event) {
+          return event.taskId === task.id || event.attemptedTaskId === task.id;
+        });
+    var names = seatNamesById();
+    var items = events.map(function (event) {
+      var line = window.HQTaskEvidence
+        ? window.HQTaskEvidence.formatEvidenceEvent(event, names)
+        : [event.occurredAt, event.actorSeatId, event.action, event.outcome, event.errorCode]
+            .filter(Boolean).join(" · ");
+      return '<li class="task-evidence-event evidence-' + esc(event.outcome || "unknown") + '">' +
+        '<span class="evidence-outcome">' +
+        esc(event.outcome === "rejected" ? "رفض" : event.outcome === "success" ? "نجاح" : event.outcome || "") +
+        '</span><span>' + esc(line) + '</span></li>';
+    }).join("");
+    return '<details class="task-evidence" open>' +
+      '<summary>سجل الأدلة الخام (' + events.length + ' حدث) — تواقيت القاهرة وUTC</summary>' +
+      (events.length
+        ? '<ol class="task-evidence-list">' + items + '</ol>'
+        : '<p class="hint">لا أحداث أدلة مسجلة لهذه المهمة بعد. غياب الحدث ليس دليل نجاح أو رفض.</p>') +
+      '<p class="hint">سجل نظام داخلي append-only، لا توقيع تشفيري مستقل. ' +
+      'هوية Instinct ما زالت بسر عائلة جسر مشترك حتى فصل الأسرار.</p>' +
+      '</details>';
+  }
+
+  function generateEvidencePacket(task) {
+    var textEl = $("packetText");
+    var hint = $("copyHint");
+    if (!task) {
+      if (hint) hint.textContent = "اختر مهمة أولًا لتوليد طلب مراجعة بالأدلة الخام.";
+      return;
+    }
+    if (!state.taskEvidenceAvailable || !window.HQTaskEvidence) {
+      if (textEl) textEl.value =
+        "سجل الأدلة الخام غير مفعّل بعد. طبّق supabase/task-evidence.sql في مشروع ai-team-hq أولًا. " +
+        "لم تُولَّد حزمة مراجعة خام، وأي نص آخر عن المحاولات يبقى سردًا لا دليلًا خامًا.";
+      if (hint) hint.textContent = "الأدلة الخام غير مفعّلة؛ لا حزمة خام قبل تطبيق الترحيل.";
+      return;
+    }
+    try {
+      var room = state.projects.filter(function (project) {
+        return project.id === task.roomId;
+      })[0] || { id: task.roomId, name: task.roomId };
+      var packet = window.HQTaskEvidence.buildReviewEvidencePacket({
+        evidenceAvailable: true,
+        task: task,
+        room: room,
+        events: state.taskEvidence,
+        seatNames: seatNamesById()
+      });
+      if ($("packetTask")) $("packetTask").value = task.id;
+      if (task.reviewerSeatId && $("packetSeat")) $("packetSeat").value = task.reviewerSeatId;
+      if (textEl) textEl.value = packet;
+      if (hint) hint.textContent =
+        "اتولد طلب مراجعة بالأدلة الخام للمراجع المحدد. راجعه قبل الإرسال؛ الوقائع منفصلة عن ملخص المنفذ.";
+    } catch (err) {
+      if (textEl) textEl.value = String((err && err.message) || err || "تعذر توليد حزمة الأدلة.");
+      if (hint) hint.textContent = "لم تُولَّد حزمة خام.";
+    }
+  }
+
   function approvalCardHtml(task) {
     var room = roomById(task.roomId);
     return '<article class="approval-card" data-approval-task="' + esc(task.id) + '">' +
@@ -1454,6 +1533,7 @@
       (task.description ? "<p>" + esc(task.description) + "</p>" : "") +
       (task.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(task.criteria) + "</p>" : "") +
       taskScopeHtml(task) +
+      taskEvidenceHtml(task) +
       '<label>ملاحظة قرارك (اختيارية)' +
       '<input data-approval-note maxlength="2000" placeholder="سبب الاعتماد أو التعديل المطلوب أو الرفض"></label>' +
       '<div class="approval-actions">' +
@@ -1550,10 +1630,12 @@
         (t.description ? "<p>" + esc(t.description) + "</p>" : "") +
         (t.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(t.criteria) + "</p>" : "") +
         taskScopeHtml(t) +
+        taskEvidenceHtml(t) +
         '<div class="task-controls">' +
         '<label>مسندة إلى<select data-act="assignee">' + seatOptions(t.assignee, true) + "</select></label>" +
         '<label>الحالة<select data-act="status">' + statusOpts + "</select></label>" +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="packet">حزمة مهمة</button>' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-act="evidence-packet">طلب مراجعة بالأدلة الخام</button>' +
         "</div>" + taskEditFormHtml(t) + "</article>";
     }).join("");
   }
@@ -1745,6 +1827,9 @@
       state.deliveries = mergeDeliveryLists(parts[8] || [], state.deliveries);
       state.roomMemory = parts[9] || [];
       state.taskApprovalsAvailable = parts[10] !== false;
+      state.taskEvidenceAvailable = !!(parts[11] && parts[11].available);
+      state.taskEvidence = (parts[11] && parts[11].events) || [];
+      state.taskEvidenceError = (parts[11] && parts[11].error) || "";
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -3068,14 +3153,19 @@
   });
 
   $("tasksList").addEventListener("click", function (e) {
-    var btn = e.target.closest('[data-act="packet"]');
+    var btn = e.target.closest('[data-act="packet"], [data-act="evidence-packet"]');
     if (!btn) return;
     var card = btn.closest("[data-task]");
     var task = taskById(card.getAttribute("data-task"));
     if (!task) return;
     $("packetTask").value = task.id;
-    if (task.assignee) $("packetSeat").value = task.assignee;
-    generatePacket();
+    if (btn.getAttribute("data-act") === "evidence-packet") {
+      if (task.reviewerSeatId) $("packetSeat").value = task.reviewerSeatId;
+      generateEvidencePacket(task);
+    } else {
+      if (task.assignee) $("packetSeat").value = task.assignee;
+      generatePacket();
+    }
     $("packet").scrollIntoView({ behavior: "smooth" });
   });
 
@@ -3091,6 +3181,13 @@
     $("copyHint").textContent = "الحزمة جاهزة للتسليم إلى " + seat.name + " بطريقته: " + methodLabel(seat) + ".";
   }
   $("buildPacketBtn").addEventListener("click", generatePacket);
+  if ($("buildEvidencePacketBtn")) {
+    $("buildEvidencePacketBtn").addEventListener("click", function () {
+      var id = $("packetTask").value;
+      var task = state.tasks.filter(function (item) { return item.id === id; })[0];
+      generateEvidencePacket(task);
+    });
+  }
   $("copyPacketBtn").addEventListener("click", function () {
     $("packetText").select();
     copyText($("packetText").value, $("copyHint"),

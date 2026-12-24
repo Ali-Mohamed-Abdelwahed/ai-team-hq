@@ -321,6 +321,7 @@
           <select id="packetSeat"></select>
         </label>
         <button class="btn btn-accent" id="buildPacketBtn" type="button">توليد الحزمة</button>
+        <button class="btn btn-ghost-light" id="buildEvidencePacketBtn" type="button">طلب مراجعة بالأدلة الخام</button>
       </div>
       <label class="packet-label">نص الحزمة
         <textarea id="packetText" rows="14" readonly placeholder="اختر مهمة وعضوًا ثم اضغط «توليد الحزمة»."></textarea>
@@ -328,6 +329,7 @@
       <div class="form-row">
         <button class="btn btn-ghost-light" id="copyPacketBtn" type="button">نسخ الحزمة</button>
         <span class="hint" id="copyHint" role="status"></span>
+        <p class="hint" id="evidencePacketHint">حزمة الأدلة الخام تُولَّد من أحداث task_evidence_events بتواقيت الخادم وأكواد الرفض، وملخص المنفذ فيها منفصل عن الوقائع. قبل تطبيق supabase/task-evidence.sql ستقول الواجهة صراحة إن السجل غير مفعّل ولن تدّعي أن أي نص خام.</p>
       </div>
     </div>
   </section>
@@ -622,6 +624,7 @@
      وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="task-workflow.js"></script>
+<script src="task-evidence.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->

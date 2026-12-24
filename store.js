@@ -13,6 +13,7 @@
 //   للبيانات المحلية حتى لا يظن Ali أنه على الخادم وهو ليس كذلك.
 //   الجداول المقابلة في supabase/schema.sql:
 //   seats / projects / messages / tasks / responses / decisions / activity_log
+//   task_evidence_events (أدلة claim/submit/review الخام بالتواقيت)
 //   discussion_sessions / discussion_replies (جلسات النقاش والنقد المتبادل)
 //
 // كل الدوال async (ترجع Promise) حتى لا يتغير كود الواجهة عند التبديل.
@@ -254,6 +255,7 @@
       ],
       responses: [],
       decisions: [],
+      taskEvidence: [],
       discussions: [],
       discussionReplies: [],
       roomMemory: [],
@@ -354,6 +356,7 @@
     }
     if (Array.isArray(old.decisions)) fresh.decisions = old.decisions;
     if (Array.isArray(old.activity) && old.activity.length) fresh.activity = old.activity;
+    if (Array.isArray(old.taskEvidence)) fresh.taskEvidence = old.taskEvidence;
     return fresh;
   }
 
@@ -366,6 +369,7 @@
           if (!Array.isArray(db.discussions)) db.discussions = [];
           if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
           if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
+          if (!Array.isArray(db.taskEvidence)) db.taskEvidence = [];
           migrateInstinctSeats(db);
           if (db.__instinctMigrationChanged) {
             delete db.__instinctMigrationChanged;
@@ -388,6 +392,32 @@
   }
   function saveLocal(db) {
     localStorage.setItem(LS_KEY, JSON.stringify(db));
+  }
+
+  function appendLocalTaskEvidence(db, task, actorSeatId, action, outcome, errorCode, extra) {
+    if (!Array.isArray(db.taskEvidence)) db.taskEvidence = [];
+    extra = extra || {};
+    var event = {
+      id: uid("evidence"),
+      taskId: task ? task.id : (extra.attemptedTaskId || ""),
+      attemptedTaskId: extra.attemptedTaskId || (task ? task.id : ""),
+      roomId: task ? task.roomId : "",
+      actorSeatId: actorSeatId || "",
+      actorLabel: actorSeatId || "Ali",
+      action: action,
+      outcome: outcome,
+      errorCode: outcome === "success" ? "" : (errorCode || "rejected"),
+      decision: extra.decision || "",
+      scopeVersion: task ? task.scopeVersion : null,
+      claimVersion: extra.claimVersion == null
+        ? (task ? task.claimVersion : null) : extra.claimVersion,
+      artifactRef: extra.artifactRef || (task ? task.artifactRef : "") || "",
+      artifactVersion: extra.artifactVersion || (task ? task.artifactVersion : "") || "",
+      summary: extra.summary || "",
+      occurredAt: new Date().toISOString()
+    };
+    db.taskEvidence.push(event);
+    return event;
   }
 
   var LocalStore = {
@@ -444,6 +474,14 @@
       return Promise.resolve(msg);
     },
     getTaskApprovalAvailability: function () { return Promise.resolve(true); },
+    getTaskEvidenceAvailability: function () { return Promise.resolve(true); },
+    listTaskEvidence: function () {
+      var events = (loadLocal().taskEvidence || []).slice().sort(function (a, b) {
+        return String(a.occurredAt).localeCompare(String(b.occurredAt)) ||
+          String(a.id).localeCompare(String(b.id));
+      });
+      return Promise.resolve({ available: true, events: events });
+    },
     listTasks: function () {
       return Promise.resolve(loadLocal().tasks.map(function (t) {
         return taskWorkflow ? taskWorkflow.defaultsForTask(t) : t;
@@ -517,8 +555,17 @@
       var db = loadLocal();
       var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
       if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
-      try { db.tasks[index] = taskWorkflow.claimTask(db.tasks[index], seatId, leaseSeconds, new Date()); }
-      catch (err) { return Promise.reject(err); }
+      try {
+        db.tasks[index] = taskWorkflow.claimTask(db.tasks[index], seatId, leaseSeconds, new Date());
+        appendLocalTaskEvidence(db, db.tasks[index], seatId, "claim", "success", "", {
+          summary: "استلام مهمة نجح بقفل lease محلي."
+        });
+      } catch (err) {
+        appendLocalTaskEvidence(db, db.tasks[index], seatId, "claim", "rejected",
+          err.code || "claim_rejected", { summary: "استلام مهمة رُفض في الوضع المحلي." });
+        saveLocal(db);
+        return Promise.reject(err);
+      }
       saveLocal(db);
       return Promise.resolve(db.tasks[index]);
     },
@@ -529,7 +576,23 @@
       try {
         db.tasks[index] = taskWorkflow.submitArtifact(
           db.tasks[index], seatId, claimVersion, artifact, new Date());
-      } catch (err) { return Promise.reject(err); }
+        appendLocalTaskEvidence(db, db.tasks[index], seatId, "submit", "success", "", {
+          claimVersion: claimVersion,
+          artifactRef: artifact && artifact.artifactRef,
+          artifactVersion: artifact && artifact.artifactVersion,
+          summary: "تسليم نتيجة مهمة نجح في الوضع المحلي."
+        });
+      } catch (err) {
+        appendLocalTaskEvidence(db, db.tasks[index], seatId, "submit", "rejected",
+          err.code || "submit_rejected", {
+            claimVersion: claimVersion,
+            artifactRef: artifact && artifact.artifactRef,
+            artifactVersion: artifact && artifact.artifactVersion,
+            summary: "تسليم نتيجة مهمة رُفض في الوضع المحلي."
+          });
+        saveLocal(db);
+        return Promise.reject(err);
+      }
       saveLocal(db);
       return Promise.resolve(db.tasks[index]);
     },
@@ -540,7 +603,23 @@
       try {
         db.tasks[index] = taskWorkflow.reviewArtifact(
           db.tasks[index], reviewerSeatId, decision, artifact, note, new Date());
-      } catch (err) { return Promise.reject(err); }
+        appendLocalTaskEvidence(db, db.tasks[index], reviewerSeatId, "review", "success", "", {
+          decision: decision,
+          artifactRef: artifact && artifact.artifactRef,
+          artifactVersion: artifact && artifact.artifactVersion,
+          summary: "مراجعة مهمة نجحت في الوضع المحلي."
+        });
+      } catch (err) {
+        appendLocalTaskEvidence(db, db.tasks[index], reviewerSeatId, "review", "rejected",
+          err.code || "review_rejected", {
+            decision: decision,
+            artifactRef: artifact && artifact.artifactRef,
+            artifactVersion: artifact && artifact.artifactVersion,
+            summary: "مراجعة مهمة رُفضت في الوضع المحلي."
+          });
+        saveLocal(db);
+        return Promise.reject(err);
+      }
       saveLocal(db);
       return Promise.resolve(db.tasks[index]);
     },
@@ -824,6 +903,30 @@
         roomId: r.project_id || "general", createdAt: r.created_at
       };
     }
+    function taskEvidenceFromRow(r) {
+      return {
+        id: r.id,
+        taskId: r.task_id || "",
+        attemptedTaskId: r.attempted_task_id || r.task_id || "",
+        roomId: r.project_id || "",
+        actorSeatId: r.actor_seat_id || "",
+        actorLabel: r.actor_label || "",
+        action: r.action || "",
+        outcome: r.outcome || "",
+        errorCode: r.error_code || "",
+        decision: r.decision || "",
+        scopeVersion: r.scope_version == null ? null : r.scope_version,
+        claimVersion: r.claim_version == null ? null : r.claim_version,
+        artifactRef: r.artifact_ref || "",
+        artifactVersion: r.artifact_version || "",
+        summary: r.summary || "",
+        occurredAt: r.occurred_at || ""
+      };
+    }
+    function isMissingTaskEvidenceMigration(err) {
+      var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+      return /task_evidence_events|record_hq_task_evidence|PGRST202|42P01|42703|does not exist|schema cache/i.test(raw);
+    }
     function discussionFromRow(r) {
       return {
         id: r.id, roomId: r.project_id, title: r.title, question: r.question || "",
@@ -987,6 +1090,31 @@
               return false;
             }
             throw err;
+          });
+      },
+      getTaskEvidenceAvailability: function () {
+        return rows(client.from("task_evidence_events").select("id").limit(0))
+          .then(function () { return true; })
+          .catch(function (err) {
+            if (isMissingTaskEvidenceMigration(err)) return false;
+            throw err;
+          });
+      },
+      listTaskEvidence: function () {
+        return rows(client.from("task_evidence_events").select("*")
+          .order("occurred_at", { ascending: true })
+          .order("id", { ascending: true })
+          .limit(2000)).then(function (rs) {
+            return { available: true, events: rs.map(taskEvidenceFromRow) };
+          }).catch(function (err) {
+            if (isMissingTaskEvidenceMigration(err)) {
+              return { available: false, events: [] };
+            }
+            return {
+              available: false,
+              events: [],
+              error: String((err && err.message) || err || "task evidence unavailable")
+            };
           });
       },
       listTasks: function () {
@@ -1284,7 +1412,8 @@
   function makeUnavailableStore(message) {
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "listTasks", "createTask",
-      "updateTask", "getTaskApprovalAvailability", "decideTaskApproval",
+      "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
+      "listTaskEvidence", "decideTaskApproval",
       "claimTask", "submitTaskArtifact", "reviewTask", "listResponses", "createResponse", "updateResponse",
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion",

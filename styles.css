@@ -717,3 +717,48 @@ main{padding-top:8px;padding-bottom:8px}
   .task-scope-grid{grid-template-columns:1fr}
   .approval-actions .btn{flex:1 1 30%}
 }
+
+
+/* سجل أدلة المهام الخام: خط زمني داخل بطاقة المهمة/الاعتماد */
+.task-evidence {
+  margin: .65rem 0;
+  padding: .65rem .75rem;
+  border: 1px solid rgba(196, 167, 231, .35);
+  border-radius: 12px;
+  background: rgba(35, 28, 52, .55);
+}
+.task-evidence summary,
+.task-evidence h4 {
+  cursor: pointer;
+  font-weight: 800;
+  color: #e9ddff;
+}
+.task-evidence h4 { cursor: default; margin: 0 0 .4rem; }
+.task-evidence-unavailable {
+  border-color: rgba(255, 193, 7, .55);
+  background: rgba(74, 54, 8, .35);
+}
+.task-evidence-list {
+  margin: .6rem 0;
+  padding-inline-start: 1.25rem;
+  display: grid;
+  gap: .45rem;
+}
+.task-evidence-event {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.task-evidence-event .evidence-outcome {
+  display: inline-block;
+  margin-inline-end: .45rem;
+  padding: .05rem .45rem;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: .82em;
+}
+.evidence-success .evidence-outcome { background: rgba(46, 160, 67, .25); color: #b7f0c2; }
+.evidence-rejected .evidence-outcome { background: rgba(248, 81, 73, .25); color: #ffd7d5; }
+@media (max-width: 640px) {
+  .task-evidence { padding: .55rem; }
+  .task-evidence-list { padding-inline-start: 1rem; }
+}
