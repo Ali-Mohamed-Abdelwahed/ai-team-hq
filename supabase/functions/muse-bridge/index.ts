@@ -44,7 +44,18 @@ const STALE_PROCESSING_MS = 10 * 60 * 1000;
 const MAX_REPLY_CHARS = 8000;
 
 export function safeErrorMessage(err: unknown, secrets: string[] = []): string {
-  let text = String((err as any)?.message || err || "خطأ غير معروف");
+  const e: any = err as any;
+  let text = "";
+  if (e && typeof e === "object") {
+    const parts = [e.code, e.message, e.details, e.hint]
+      .filter((part) => typeof part === "string" && part.trim())
+      .map((part) => part.trim());
+    text = parts.length ? parts.join(" | ") : "";
+    if (!text) {
+      try { text = JSON.stringify(e); } catch { text = ""; }
+    }
+  }
+  if (!text || text === "{}") text = String(e?.message || err || "خطأ غير معروف");
   for (const secret of secrets) {
     if (secret) text = text.split(secret).join("[محذوف]");
   }
@@ -92,11 +103,32 @@ async function defaultCreateClient(url: string, key: string) {
   return mod.createClient(url, key, { auth: { persistSession: false } });
 }
 
+function serverKeyFromEnv(): string {
+  // المشاريع الجديدة: SUPABASE_SECRET_KEYS قاموس JSON لمفاتيح سرية،
+  // والمفتاح القديم SUPABASE_SERVICE_ROLE_KEY مهمل وقد يُرفض.
+  const dictRaw = denoEnv?.get("SUPABASE_SECRET_KEYS") || "";
+  if (dictRaw.trim()) {
+    try {
+      const dict = JSON.parse(dictRaw);
+      if (dict && typeof dict === "object") {
+        const preferred = dict.default || dict.service_role || dict.secret;
+        if (typeof preferred === "string" && preferred) return preferred;
+        for (const value of Object.values(dict)) {
+          if (typeof value === "string" && value) return value;
+        }
+      }
+    } catch {
+      // قاموس غير صالح: جرّب المفتاح القديم بدل إسقاط الدالة.
+    }
+  }
+  return denoEnv?.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+}
+
 function readEnv(deps: any) {
   return deps.env || {
     MUSE_BRIDGE_SECRET: denoEnv?.get("MUSE_BRIDGE_SECRET") || "",
     SUPABASE_URL: denoEnv?.get("SUPABASE_URL") || "",
-    SUPABASE_SERVICE_ROLE_KEY: denoEnv?.get("SUPABASE_SERVICE_ROLE_KEY") || "",
+    SUPABASE_SERVICE_ROLE_KEY: serverKeyFromEnv(),
   };
 }
 
