@@ -69,7 +69,11 @@ export function buildGeminiRequest(input: {
       role: "user",
       parts: [{ text: `${context}\n\nرسالة Ali الموجهة إليك:\n${input.aliMessage}` }],
     }],
-    generationConfig: { temperature: 0.7, maxOutputTokens: 1200 },
+    generationConfig: {
+      temperature: 1,
+      maxOutputTokens: 2000,
+      thinkingConfig: { thinkingLevel: "low" },
+    },
   };
 }
 
@@ -173,12 +177,21 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
     if (delivery.attempts >= 3 && delivery.status === "failed") {
       return { message_id: mid, skipped: "attempts_exhausted" };
     }
+    // تسليم processing أقدم من ٣ دقائق يعني أن استدعاء الدالة قُتل قبل
+    // التعليم (ثبت حيًا 2026-12-24: 546 بعد 118 ثانية)، فيُسترد بدل أن
+    // يبقى معلقًا للأبد. الأحدث من ذلك ما زال يعمل فلا يُلمس.
+    const staleCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+    const isStaleProcessing = delivery.status === "processing" &&
+      String(delivery.updated_at || "") < staleCutoff;
+    if (delivery.status === "processing" && !isStaleProcessing) {
+      return { message_id: mid, skipped: "already_processing_or_done" };
+    }
 
-    // حجز ذري: انتقال واحد فقط من pending/failed إلى processing،
-    // فنداءان متزامنان لا يولّدان ردين. notified_at هنا هو لحظة
-    // تسليم الطلب فعليًا لمحوّل Gemini على الخادم.
+    // حجز ذري: انتقال واحد فقط من pending/failed، أو استرداد processing
+    // عالق، إلى processing، فنداءان متزامنان لا يولّدان ردين.
+    // notified_at هنا هو لحظة تسليم الطلب فعليًا لمحوّل Gemini.
     const now = new Date().toISOString();
-    const { data: claimed, error: cErr } = await admin
+    let claimQuery = admin
       .from("message_deliveries")
       .update({
         status: "processing",
@@ -186,9 +199,11 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         notified_at: delivery.notified_at || now,
         last_error: "",
       })
-      .eq("id", delivery.id)
-      .in("status", ["pending", "failed"])
-      .select();
+      .eq("id", delivery.id);
+    claimQuery = isStaleProcessing
+      ? claimQuery.eq("status", "processing").lt("updated_at", staleCutoff)
+      : claimQuery.in("status", ["pending", "failed"]);
+    const { data: claimed, error: cErr } = await claimQuery.select();
     if (cErr) throw cErr;
     if (!claimed || !claimed.length) {
       return { message_id: mid, skipped: "already_processing_or_done" };
@@ -231,17 +246,31 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
       let lastMessage = "";
       let succeeded = false;
       for (const model of models) {
-        const geminiRes = await fetchFn(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-goog-api-key": env.GEMINI_API_KEY,
+        // مهلة ٣٥ ثانية لكل نموذج: بلا مهلة علّق الطلب حتى قتلت
+        // المنصة الدالة بعد 118 ثانية وبقي التسليم processing.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 35000);
+        let geminiRes: any;
+        try {
+          geminiRes = await fetchFn(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-goog-api-key": env.GEMINI_API_KEY,
+              },
+              body: requestBody,
+              signal: controller.signal,
             },
-            body: requestBody,
-          },
-        );
+          );
+        } catch (fetchErr) {
+          clearTimeout(timer);
+          lastStatus = 0;
+          lastMessage = `مهلة ${model} انتهت أو انقطع الاتصال`;
+          continue;
+        }
+        clearTimeout(timer);
         payload = await geminiRes.json().catch(() => ({}));
         if (geminiRes.ok) {
           succeeded = true;
@@ -249,7 +278,9 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         }
         lastStatus = geminiRes.status;
         lastMessage = payload?.error?.message || "طلب مرفوض";
-        if (geminiRes.status !== 404) break;
+        // بدّل النموذج عند التقاعد أو الزحام أو حد المعدل المؤقت،
+        // وتوقف عند أخطاء المفتاح والطلب حتى لا تحرق المحاولات.
+        if (![404, 429, 503].includes(geminiRes.status)) break;
       }
       if (!succeeded) {
         throw new Error(`Gemini API ${lastStatus}: ${lastMessage}`);
