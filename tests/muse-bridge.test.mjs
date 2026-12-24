@@ -1147,3 +1147,263 @@ test("bridge secrets never cross seats", async () => {
   assert.equal(unconfigured.status, 503);
   assert.equal((await unconfigured.json()).error, "bridge_not_configured");
 });
+
+// ---------- بوابة اعتماد المهمة الواحدة عبر الجسر ----------
+import taskWorkflow from "../task-workflow.js";
+
+const TASK_ID = "123e4567-e89b-12d3-a456-426614174000";
+
+function taskRowFromWorkflow(task) {
+  return {
+    id: task.id || TASK_ID,
+    project_id: task.roomId || "general",
+    title: task.title,
+    description: task.description || "",
+    acceptance_criteria: task.criteria || "",
+    status: task.status,
+    assignee_seat_id: task.assignee || null,
+    scope_kind: task.scopeKind,
+    workspace_path: task.workspacePath,
+    workspace_access: task.workspaceAccess,
+    scope_files: task.scopeFiles,
+    external_actions: task.externalActions,
+    expected_result: task.expectedResult,
+    reviewer_seat_id: task.reviewerSeatId || null,
+    scope_version: task.scopeVersion,
+    approval_status: task.approvalStatus,
+    approved_scope_version: task.approvedScopeVersion,
+    approval_note: task.approvalNote,
+    approval_decided_at: task.approvalDecidedAt,
+    claimed_by_seat_id: task.claimedBySeatId || null,
+    claim_version: task.claimVersion,
+    claimed_at: task.claimedAt,
+    claim_expires_at: task.claimExpiresAt,
+    artifact_ref: task.artifactRef,
+    artifact_version: task.artifactVersion,
+    artifact_submitted_by_seat_id: task.artifactSubmittedBySeatId || null,
+    artifact_submitted_at: task.artifactSubmittedAt,
+    result_summary: task.resultSummary,
+    review_status: task.reviewStatus,
+    reviewed_artifact_ref: task.reviewedArtifactRef,
+    reviewed_artifact_version: task.reviewedArtifactVersion,
+    reviewed_by_seat_id: task.reviewedBySeatId || null,
+    review_note: task.reviewNote,
+    reviewed_at: task.reviewedAt,
+    created_at: NOW.toISOString(),
+    updated_at: NOW.toISOString(),
+  };
+}
+
+function workflowTaskFromRow(row) {
+  return taskWorkflow.defaultsForTask({
+    id: row.id,
+    roomId: row.project_id,
+    title: row.title,
+    description: row.description,
+    criteria: row.acceptance_criteria,
+    status: row.status,
+    assignee: row.assignee_seat_id || "",
+    scopeKind: row.scope_kind,
+    workspacePath: row.workspace_path,
+    workspaceAccess: row.workspace_access,
+    scopeFiles: row.scope_files,
+    externalActions: row.external_actions,
+    expectedResult: row.expected_result,
+    reviewerSeatId: row.reviewer_seat_id || "",
+    scopeVersion: row.scope_version,
+    approvalStatus: row.approval_status,
+    approvedScopeVersion: row.approved_scope_version,
+    approvalNote: row.approval_note,
+    approvalDecidedAt: row.approval_decided_at,
+    claimedBySeatId: row.claimed_by_seat_id || "",
+    claimVersion: row.claim_version,
+    claimedAt: row.claimed_at,
+    claimExpiresAt: row.claim_expires_at,
+    artifactRef: row.artifact_ref,
+    artifactVersion: row.artifact_version,
+    artifactSubmittedBySeatId: row.artifact_submitted_by_seat_id || "",
+    artifactSubmittedAt: row.artifact_submitted_at,
+    resultSummary: row.result_summary,
+    reviewStatus: row.review_status,
+    reviewedArtifactRef: row.reviewed_artifact_ref,
+    reviewedArtifactVersion: row.reviewed_artifact_version,
+    reviewedBySeatId: row.reviewed_by_seat_id || "",
+    reviewNote: row.review_note,
+    reviewedAt: row.reviewed_at,
+  });
+}
+
+// محاكاة RPC تستخدم نفس منطق task-workflow.js؛ ذرية Postgres
+// نفسها من قفل الصف في SQL وتُفحص بنيويًا في task-workflow.test.
+function installTaskRpc(db) {
+  db.rpcCalls = [];
+  db.client.rpc = async (name, args) => {
+    db.rpcCalls.push({ name, args: clone(args) });
+    const index = db.tasks.findIndex((t) => t.id === args.p_task_id);
+    if (index === -1) return { data: null, error: { message: "task_not_found" } };
+    try {
+      let next;
+      const current = workflowTaskFromRow(db.tasks[index]);
+      if (name === "claim_hq_task") {
+        next = taskWorkflow.claimTask(
+          current, args.p_seat_id, args.p_lease_seconds, NOW);
+      } else if (name === "submit_hq_task_artifact") {
+        next = taskWorkflow.submitArtifact(current, args.p_seat_id, args.p_claim_version, {
+          artifactRef: args.p_artifact_ref,
+          artifactVersion: args.p_artifact_version,
+          resultSummary: args.p_result_summary,
+        }, NOW);
+      } else if (name === "review_hq_task") {
+        next = taskWorkflow.reviewArtifact(
+          current, args.p_reviewer_seat_id, args.p_decision, {
+            artifactRef: args.p_artifact_ref,
+            artifactVersion: args.p_artifact_version,
+          }, args.p_note, NOW);
+      } else {
+        return { data: null, error: { message: `function ${name} does not exist` } };
+      }
+      db.tasks[index] = taskRowFromWorkflow(next);
+      return { data: clone(db.tasks[index]), error: null };
+    } catch (err) {
+      return { data: null, error: { message: err.code || err.message } };
+    }
+  };
+}
+
+function bridgeExecutionTask({ approved = true } = {}) {
+  const pending = taskWorkflow.prepareNewTask({
+    id: TASK_ID,
+    roomId: "general",
+    title: "تعديل فولدر الاختبار",
+    assignee: "antigravity",
+    reviewerSeatId: "muse",
+    scopeKind: "execution",
+    workspacePath: "D:\\Ali Things\\antigravity-test",
+    workspaceAccess: "edit",
+    scopeFiles: "index.html فقط",
+    externalActions: "",
+    expectedResult: "بصمة نسخة وملخص",
+  }, NOW.toISOString());
+  return approved
+    ? taskWorkflow.decideApproval(pending, "approve_once", 1, "", NOW.toISOString())
+    : pending;
+}
+
+test("task_claim forces seat from matching secret and ignores executor claim", async () => {
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  installTaskRpc(db);
+  const agAuth = { "x-bridge-secret": AG_SECRET };
+
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    executor_seat_id: "muse", lease_seconds: 1800,
+  }, agAuth), deps(db));
+  let body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.seat_id, "antigravity");
+  assert.equal(body.task.claimed_by_seat_id, "antigravity");
+  assert.equal(body.task.claim_version, 1);
+  assert.equal(db.rpcCalls[0].args.p_seat_id, "antigravity");
+  assert.equal(body.approval_gate.workspace_path, "D:\\Ali Things\\antigravity-test");
+  assert.match(body.approval_gate.rule, /no allow-always/);
+
+  // سر Muse لا يفتح كرسي Antigravity، وسر Antigravity لا يفتح Muse.
+  res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, auth), deps(db));
+  assert.equal(res.status, 401);
+  res = await handleRequest(req({
+    action: "task_review", seat_id: "muse", task_id: TASK_ID,
+    decision: "go", artifact_ref: "x", artifact_version: "y",
+  }, agAuth), deps(db));
+  assert.equal(res.status, 401);
+});
+
+test("task_claim rejects unapproved execution and double claim", async () => {
+  const pendingDb = makeDb({
+    tasks: [taskRowFromWorkflow(bridgeExecutionTask({ approved: false }))],
+  });
+  installTaskRpc(pendingDb);
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, { "x-bridge-secret": AG_SECRET }), deps(pendingDb));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "task_not_approved");
+  assert.equal(pendingDb.tasks[0].claimed_by_seat_id, null);
+
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  installTaskRpc(db);
+  res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, { "x-bridge-secret": AG_SECRET }), deps(db));
+  assert.equal(res.status, 200);
+  res = await handleRequest(req({
+    action: "task_claim", seat_id: "muse", task_id: TASK_ID,
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /task_assigned_to_other|task_already_claimed/);
+  assert.equal(db.tasks[0].claim_version, 1);
+});
+
+test("task submit and independent review bind exact artifact version", async () => {
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  installTaskRpc(db);
+  const agAuth = { "x-bridge-secret": AG_SECRET };
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, agAuth), deps(db));
+  assert.equal(res.status, 200);
+
+  res = await handleRequest(req({
+    action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
+    claim_version: 1, artifact_ref: "commit:abc", artifact_version: "abc123",
+    result_summary: "تم داخل النطاق المعتمد فقط",
+    executor_seat_id: "muse",
+  }, agAuth), deps(db));
+  assert.equal(res.status, 200);
+  assert.equal(db.rpcCalls.at(-1).args.p_seat_id, "antigravity");
+
+  // المنفذ نفسه لا يراجع، حتى لو ادعى reviewer آخر في الجسم.
+  res = await handleRequest(req({
+    action: "task_review", seat_id: "antigravity", task_id: TASK_ID,
+    reviewer_seat_id: "muse", decision: "go",
+    artifact_ref: "commit:abc", artifact_version: "abc123",
+  }, agAuth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "reviewer_is_executor");
+  assert.equal(db.rpcCalls.at(-1).args.p_reviewer_seat_id, "antigravity");
+
+  // GO على نسخة قديمة مرفوض.
+  res = await handleRequest(req({
+    action: "task_review", seat_id: "muse", task_id: TASK_ID,
+    decision: "go", artifact_ref: "commit:abc", artifact_version: "old999",
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "review_artifact_version_mismatch");
+
+  res = await handleRequest(req({
+    action: "task_review", seat_id: "muse", task_id: TASK_ID,
+    decision: "go", artifact_ref: "commit:abc", artifact_version: "abc123",
+    note: "راجعت نفس النسخة",
+  }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.task.review_status, "go");
+  assert.equal(body.task.reviewed_by_seat_id, "muse");
+  assert.equal(body.task.status, "منجزة");
+});
+
+test("task actions report missing migration honestly as 503", async () => {
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  db.client.rpc = async () => ({
+    data: null,
+    error: { code: "PGRST202", message: "Could not find function claim_hq_task in schema cache" },
+  });
+  const res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+  }, { "x-bridge-secret": AG_SECRET }), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 503);
+  assert.equal(body.error, "task_approvals_migration_required");
+  assert.match(body.detail, /no task state was changed/);
+});
