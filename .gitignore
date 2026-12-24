@@ -1,0 +1,13 @@
+# لقطات وملفات محلية لا تُنشر في الريبو العام
+screenshots/
+.DS_Store
+*.log
+node_modules/
+.vscode/
+.idea/
+
+# أي ملفات بيئة أو أسرار محلية — لا تدخل الريبو أبدًا
+.env
+.env.*
+!.env.example
+*.local.js

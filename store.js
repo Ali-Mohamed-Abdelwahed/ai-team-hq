@@ -1,0 +1,674 @@
+// طبقة بيانات مقر فريق AI — مقر عام يجمع كل الـ AI لكل مشاريع Ali
+// ------------------------------------------------------------------
+// الشات الجماعي هو القلب، والمشاريع غرف/قنوات داخله (المجلس العام افتراضيًا،
+// ورادار المنح غرفة واحدة بين غرف). الواجهة (app.js) تتعامل فقط مع واجهة
+// Store الموحدة بالأسفل، ولا تعرف إن كانت البيانات محلية أم على Supabase.
+//
+// - config.js فارغ: LocalStore على localStorage للتجربة المحلية الفورية،
+//   وتظهر شارة «وضع محلي تجريبي» في الواجهة.
+// - config.js مملوء: SupabaseStore بنفس الدوال، وشاشة تسجيل دخول قبل أي
+//   بيانات، والجلسة تبقى بعد التحديث. عميل Supabase واحد مشترك بين
+//   الدخول (window.HQAuth) والبيانات، فلا جلستان متعارضتان.
+// - config ناقص أو مكتبة CDN لم تُحمَّل: وضع خطأ صريح، لا رجوع صامت
+//   للبيانات المحلية حتى لا يظن Ali أنه على الخادم وهو ليس كذلك.
+//   الجداول المقابلة في supabase/schema.sql:
+//   seats / projects / messages / tasks / responses / decisions / activity_log
+//
+// كل الدوال async (ترجع Promise) حتى لا يتغير كود الواجهة عند التبديل.
+// لا أسرار هنا ولا في الواجهة: مفتاح Gemini وservice_role مكانهما الخادم.
+
+(function () {
+  "use strict";
+
+  var TASK_STATUSES = ["جديدة", "مسندة", "قيد التنفيذ", "بانتظار الرد", "بانتظار الاعتماد", "منجزة"];
+  var RESPONSE_STATUSES = ["جديد", "قيد المراجعة", "معتمد", "مرفوض"];
+  var METHODS = {
+    chat: "محادثة Muse",
+    api: "API مباشر",
+    email: "بريد إلكتروني",
+    browser: "متصفح عبر Muse",
+    files: "جسر ملفات"
+  };
+
+  function seed() {
+    var now = new Date().toISOString();
+    return {
+      seats: [
+        {
+          id: "muse", name: "Muse", handle: "Muse",
+          role: "الرئيس والمنسق: ينظّم الشغل، يوزّع المهام، ويطلع بالقرار النهائي لAli",
+          department: "الإدارة والتنسيق",
+          connection: "connected", method: "chat",
+          connectionLabel: "متصل عبر المحادثة",
+          contact: "", color: "#a855f7", enabled: true,
+          note: "يدير المقر ويراجع مخرجات بقية الأعضاء قبل عرضها على Ali."
+        },
+        {
+          id: "gemini", name: "Gemini", handle: "Gemini",
+          role: "باحث ورأي ثانٍ: تحقق من المصادر وبدائل الحلول",
+          department: "البحث والشرح",
+          connection: "waiting", method: "api",
+          connectionLabel: "بانتظار مفتاح API مجاني",
+          contact: "", color: "#3b82f6", enabled: true,
+          note: "التوصيل المباشر الحقيقي الأول المخطط له، عبر Edge Function على الخادم لا من الواجهة."
+        },
+        {
+          id: "chatgpt", name: "ChatGPT", handle: "ChatGPT",
+          role: "تصميم وتجربة استخدام ونصوص واجهة",
+          department: "التصميم",
+          connection: "browser", method: "browser",
+          connectionLabel: "عبر المتصفح — بانتظار التفعيل",
+          contact: "", color: "#14b8a6", enabled: true,
+          note: "لا API مجانيًا للحساب المجاني؛ تُسلَّم الحزمة عبر المتصفح بواسطة Muse ويعود الرد إلى الشات."
+        },
+        {
+          id: "claude", name: "Claude", handle: "Claude",
+          role: "مراجعة كود ونقد الحلول",
+          department: "المراجعة والنقد",
+          connection: "browser", method: "browser",
+          connectionLabel: "عبر المتصفح — بانتظار التفعيل",
+          contact: "", color: "#f97316", enabled: true,
+          note: "يراجع ما ينفذه غيره بعين ناقدة قبل اعتماد Ali."
+        },
+        {
+          id: "instinct", name: "Instinct", handle: "Instinct",
+          role: "عضو إضافي لمهام بحث وتنفيذ جانبية",
+          department: "تنفيذ جانبي",
+          connection: "browser", method: "email",
+          connectionLabel: "بريد/متصفح — بانتظار التفعيل",
+          contact: "", color: "#ec4899", enabled: true,
+          note: "تنبيه: صلاحياته واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة ومراجعة."
+        },
+        {
+          id: "antigravity", name: "Antigravity", handle: "Antigravity",
+          role: "ذراع تنفيذ الكود على كمبيوتر Ali",
+          department: "تنفيذ الكود",
+          connection: "waiting", method: "files",
+          connectionLabel: "بانتظار جسر ملفات Tailscale",
+          contact: "", color: "#22c55e", enabled: true,
+          note: "يستلم حزمة المهمة ملفًا في فولدر مشترك وينفذ على كود المشروع ويرجع النتيجة."
+        }
+      ],
+      projects: [
+        {
+          id: "general", name: "المجلس العام", status: "نشط",
+          description: "نقاش عام مع الفريق كله، لا يخص مشروعًا بعينه.",
+          goal: "تنسيق الفريق واتخاذ القرارات العامة وتوزيع الشغل على الغرف.",
+          rules: "اكتب مرة واحدة وكل عضو يرد من تخصصه. لا تنفيذ خارجي قبل اعتماد Ali.",
+          createdAt: now
+        },
+        {
+          id: "scholarship-radar", name: "رادار المنح", status: "نشط",
+          description: "أداة عربية لتنظيم المنح الدراسية الموثقة بالمصدر الرسمي وتتبع خطوات التقديم.",
+          goal: "إصلاحات تجربة الاستخدام أولًا، ثم نمو وتسويق مسؤول خطوة خطوة.",
+          rules: "أداة تنظيم وتنبيهات لا ضمان قبول. معلومة غير منشورة رسميًا تُعلَّم «غير معروفة» ولا تُختلق. لا تعديل على النسخة الحية قبل اعتماد Ali ومراجعة الشكل على الموبايل والكمبيوتر.",
+          createdAt: now
+        },
+        {
+          id: "khalleha-ai", name: "خلّيها AI", status: "نشط",
+          description: "قناة يوتيوب عن أدوات الذكاء الاصطناعي بتجارب حقيقية لطلاب يتعلمون مهارة تدر دخلًا.",
+          goal: "فيديوهات قصيرة وعملية بصوت Ali المصري، بلا فصحى ثقيلة ولا لهجة خليجية.",
+          rules: "Ali يسجل التعليق الصوتي بنفسه وينشر بنفسه. النصوص مصرية بسيطة، وكل ادعاء عن أداة يُجرَّب فعلًا قبل قوله.",
+          createdAt: now
+        },
+        {
+          id: "adrenovazone", name: "AdreNovaZone", status: "مؤجل حاليًا",
+          description: "قناة Ali الأهم: علم نفس وتطوير ذات بالعربية.",
+          goal: "إطلاق الحلقة الأولى بجودة تليق بها عندما يقرر Ali البدء.",
+          rules: "سكريبت الحلقة الأولى نهائي كما هو، ولا إنتاج قبل قرار Ali بالبدء.",
+          createdAt: now
+        },
+        {
+          id: "freelance", name: "العمل الحر والدخل", status: "نشط",
+          description: "Upwork وFiverr وفرص الدخل: كتابة عربية وتعليق صوتي مصري وتلخيص محاضرات.",
+          goal: "دخل حقيقي متدرج بادعاءات صادقة، دون مبالغة في الخبرة أو المهارات.",
+          rules: "لا تقديم على أي وظيفة ولا إرسال لأي عميل قبل موافقة Ali على النص بالضبط. لا تواصل أو دفع خارج المنصات.",
+          createdAt: now
+        },
+        {
+          id: "study", name: "الدراسة والامتحانات", status: "نشط",
+          description: "مواد علوم وتكنولوجيا الأغذية: مذكرات مرتبة وامتحانات نظرية.",
+          goal: "مذكرات مبكرة لكل مادة، ومراجعة سريعة ليلة الامتحان فقط.",
+          rules: "المذكرة تُبنى على المحاضرة والتسجيل، وAli يعتمد كل جزء بكلمة «اعتمد» قبل دخوله Word. الدراسة أولوية قبل أي مشروع جانبي.",
+          createdAt: now
+        },
+        {
+          id: "website-linkedin", name: "الموقع الشخصي وLinkedIn", status: "نشط",
+          description: "الموقع الشخصي على GitHub Pages وحضور LinkedIn المهني.",
+          goal: "واجهة صادقة لمهارات AI للشغل الحقيقي من طالب في مصر، تجلب فرصًا دون ادعاءات منفوخة.",
+          rules: "لا ادعاء غير موثق، وكل منشور أو تعديل على الموقع يُراجع قبل خروجه.",
+          createdAt: now
+        }
+      ],
+      messages: [
+        {
+          id: "msg-seed-general-system", roomId: "general",
+          senderType: "system", senderId: "system", senderName: "النظام",
+          body: "أهلًا بك في مقر فريق AI يا Ali. اكتب مرة واحدة هنا وكل عضو يرد عليك من تخصصه. اختار مين يشارك في الرد من الشرائح فوق، أو اعمل منشن @all أو @اسم العضو. المشاريع غرف على جنب، والمجلس العام هو الافتراضي. تنبيه صدق: Muse متصل عبر المحادثة، وبقية الأعضاء بانتظار تفعيل طرق توصيلهم واحدًا واحدًا، فرسائلهم الآن «في الانتظار» أو حزم جاهزة للتسليم، لا شات لحظي موحد بعد.",
+          recipients: [], mentions: [], routingStatus: "إعلان نظام", createdAt: now
+        },
+        {
+          id: "msg-seed-general-muse", roomId: "general",
+          senderType: "agent", senderId: "muse", senderName: "Muse",
+          body: "أنا الرئيس والمنسق هنا. اكتب اللي محتاجه، وأنا أوزعه على الفريق كلٌّ في تخصصه، وأجمع الردود وأعرض عليك القرار. مفيش تنفيذ أو نشر أو إرسال برا قبل ما تقول «اعتمد».",
+          recipients: [], mentions: [], routingStatus: "وصلت", createdAt: now
+        },
+        {
+          id: "msg-seed-radar-system", roomId: "scholarship-radar",
+          senderType: "system", senderId: "system", senderName: "النظام",
+          body: "دي غرفة رادار المنح. مهامها السبع الحقيقية في قسم المهام تحت، مرتبطة بالغرفة دي بس. لا تعديل على الرادار الحي قبل اعتماد Ali.",
+          recipients: [], mentions: [], routingStatus: "إعلان نظام", createdAt: now
+        }
+      ],
+      tasks: [
+        {
+          id: "task-arabic-search", roomId: "scholarship-radar",
+          title: "إصلاح البحث بالعربي في الرادار",
+          description: "كلمات عربية مثل «زراعة» و«ألمانيا» و«ماجستير» ترجع صفر نتائج بينما البحث بالإنجليزية يعمل. المطلوب تشخيص السبب واقتراح إصلاح يطابق المصطلحات العربية بحقول المنح (المجال والدولة والدرجة) دون كسر البحث الإنجليزي.",
+          criteria: "بحث «زراعة» و«ألمانيا» و«ماجستير» يرجع نتائج صحيحة، والبحث بالإنجليزية ما زال يعمل، ولا نتائج وهمية.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-empty-profile", roomId: "scholarship-radar",
+          title: "رسالة البروفايل الفاضي بدل توافق 20%",
+          description: "المستخدم الذي لم يكمل ملفه الدراسي يرى نسبة توافق 20% بلا معنى. المطلوب استبدالها برسالة واضحة: «أكمل ملفك لترى توافقك» مع زر يقوده لإكمال الملف.",
+          criteria: "لا نسبة توافق تظهر قبل إكمال الحد الأدنى من الملف، والرسالة مفهومة من أول قراءة على الموبايل والكمبيوتر.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-waitlist", roomId: "scholarship-radar",
+          title: "قائمة انتظار بالإيميل لمن لا يملك كود دعوة",
+          description: "الرادار الآن بالدعوات فقط، ومن لا يملك كودًا يشعر أن الباب مغلق. المطلوب نموذج بسيط يترك فيه الزائر إيميله لقائمة الانتظار مع رسالة تأكيد واضحة، دون أي وعد بموعد.",
+          criteria: "النموذج يعمل، يرفض الإيميلات غير الصالحة، لا يكرر نفس الإيميل، ونصه لا يعد بشيء غير مؤكد.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-profile-flow", roomId: "scholarship-radar",
+          title: "تدفق «خصص ملفك الدراسي» ثم ترشيح المناسب فقط",
+          description: "صفحة أو تبويب مستقل يكمل فيه الطالب ملفه الدراسي أولًا، وبعدها يرشح له الرادار المنح المناسبة لملفه فقط بدل عرض الكل. هذا هو التعديل الأكبر في ملاحظات التجربة.",
+          criteria: "تدفق واضح من خطوات قصيرة، الترشيحات تتغير فعليًا بحسب الملف، ومن لا يناسبه شيء يرى تفسيرًا صادقًا لا صفحة فارغة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-type-tabs", roomId: "scholarship-radar",
+          title: "تبويب لكل نوع منحة وصفحة رئيسية مختصرة",
+          description: "تنظيم المنح في تبويبات بحسب النوع واختصار الصفحة الرئيسية حتى يصل الزائر لما يهمه بسرعة، مع بقاء شكل الموبايل بنفس ترتيب الكمبيوتر.",
+          criteria: "الوصول لأي نوع منحة في نقرتين على الأكثر، والصفحة الرئيسية أقصر دون فقدان أي معلومة مهمة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-arabic-compare", roomId: "scholarship-radar",
+          title: "مقارنة التمويل بالعربي وصفحة «من نحن»",
+          description: "سطور التمويل في صفحة المقارنة تظهر بالإنجليزية ويجب تعريبها، مع صفحة «من نحن» قصيرة تحكي قصة الرادار بصدق: أداة تنظيم وتنبيهات بمصادر رسمية، لا وعود قبول.",
+          criteria: "لا نص إنجليزي في مقارنة التمويل، وصفحة «من نحن» قصيرة وصادقة بلا ادعاءات مضمونة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-marketing", roomId: "scholarship-radar",
+          title: "خطة تسويق الرادار",
+          description: "خطة عملية لجلب أول مستخدمين حقيقيين للرادار بعد إصلاحات التجربة، بلا ميزانية إعلانات، وبوعود صادقة لا تتجاوز ما يقدمه المنتج فعلًا.",
+          criteria: "قنوات محددة ورسائل جاهزة وجدول أسبوعي قابل للتنفيذ بطاقة طالب، ومؤشر نجاح واحد واضح لكل قناة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-khalleha-video2", roomId: "khalleha-ai",
+          title: "فيديو 2 لقناة خلّيها AI (مهمة مقترحة)",
+          description: "موضوعه المخطط: ChatGPT للمذاكرة بطرق عملية للطالب. المطلوب سكريبت مصري بسيط وتصور بصري وعنوان ووصف، وAli يسجل بصوته وينشر بنفسه.",
+          criteria: "سكريبت جاهز للتسجيل بصوت Ali، كل طريقة مجربة فعلًا، وعنوان ووصف وصورة مصغرة مقترحة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-adrenova-ep1", roomId: "adrenovazone",
+          title: "الحلقة الأولى AdreNovaZone (مهمة مقترحة)",
+          description: "السكريبت نهائي كما هو (نحو 18–20 دقيقة). عندما يقرر Ali البدء نتفق على تحسينات الجودة والإنتاج دون تغيير جوهر الحلقة.",
+          criteria: "خطة إنتاج متفق عليها مع Ali، والسكريبت يبقى كما اعتمده.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-fiverr-gigs", roomId: "freelance",
+          title: "مراجعة جيجز Fiverr وتجهيز عينات أصلية (مهمة مقترحة)",
+          description: "مسودات جيجز جاهزة وغير منشورة. المطلوب مراجعتها مع Ali وتجهيز عينات أصلية من صنع الإنسان قبل أي نشر، بادعاءات صادقة فقط.",
+          criteria: "كل جيج مراجع مع Ali، عينات أصلية جاهزة، ولا نشر قبل موافقته الصريحة.",
+          status: "جديدة", assignee: "", createdAt: now
+        },
+        {
+          id: "task-january-study", roomId: "study",
+          title: "مذكرات المواد النظرية مبكرًا (مهمة مقترحة)",
+          description: "تجهيز مذكرات المواد النظرية على مهل، مادة مادة، حتى تبقى ليلة الامتحان مراجعة سريعة فقط.",
+          criteria: "مذكرة كل مادة معتمدة من Ali جزءًا جزءًا قبل دخولها Word، وخطة توزيع جهد لا تفتح جبهات جانبية.",
+          status: "جديدة", assignee: "", createdAt: now
+        }
+      ],
+      responses: [],
+      decisions: [],
+      activity: [
+        {
+          id: "act-seed", actor: "Muse", action: "إنشاء المقر", roomId: "general",
+          details: "بُني مقر فريق AI العام: شات جماعي هو القلب، والمشاريع غرف داخله، وكل الكراسي أولًا ثم التوصيل واحدًا واحدًا. لا تنفيذ خارجي قبل اعتماد Ali.",
+          createdAt: now
+        }
+      ]
+    };
+  }
+
+  function uid(prefix) {
+    return prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  }
+  function handleOf(name) {
+    return String(name || "").trim().replace(/\s+/g, "");
+  }
+
+  // ---------- LocalStore: localStorage ----------
+  var LS_KEY = "aiTeamHq.v2";
+  var LS_KEY_V1 = "aiTeamHq.v1";
+
+  function migrateV1(old) {
+    var fresh = seed();
+    if (!old || typeof old !== "object") return fresh;
+    // مهام النسخة الأولى كانت كلها للرادار: تنتقل لغرفته، وبقية البذرة جديدة.
+    if (Array.isArray(old.tasks) && old.tasks.length) {
+      var radarSeed = fresh.tasks.filter(function (t) { return t.roomId === "scholarship-radar"; });
+      var otherSeed = fresh.tasks.filter(function (t) { return t.roomId !== "scholarship-radar"; });
+      var migrated = old.tasks.map(function (t) {
+        t.roomId = "scholarship-radar";
+        return t;
+      });
+      var titles = {};
+      migrated.forEach(function (t) { titles[t.title] = true; });
+      fresh.tasks = migrated
+        .concat(radarSeed.filter(function (t) { return !titles[t.title]; }))
+        .concat(otherSeed);
+    }
+    if (Array.isArray(old.responses)) {
+      fresh.responses = old.responses.map(function (r) {
+        if (!r.roomId) r.roomId = "scholarship-radar";
+        return r;
+      });
+    }
+    if (Array.isArray(old.decisions)) fresh.decisions = old.decisions;
+    if (Array.isArray(old.activity) && old.activity.length) fresh.activity = old.activity;
+    return fresh;
+  }
+
+  function loadLocal() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (raw) {
+        var db = JSON.parse(raw);
+        if (db && db.seats && db.projects && db.messages) return db;
+      }
+      var oldRaw = localStorage.getItem(LS_KEY_V1);
+      var fresh = oldRaw ? migrateV1(JSON.parse(oldRaw)) : seed();
+      localStorage.setItem(LS_KEY, JSON.stringify(fresh));
+      return fresh;
+    } catch (e) {
+      return seed();
+    }
+  }
+  function saveLocal(db) {
+    localStorage.setItem(LS_KEY, JSON.stringify(db));
+  }
+
+  var LocalStore = {
+    mode: "local",
+    modeLabel: "وضع محلي تجريبي: البيانات في هذا المتصفح فقط، والردود تصل عبر طريقة توصيل كل عضو بعد تفعيلها، لا شات لحظي موحد بعد.",
+    listSeats: function () { return Promise.resolve(loadLocal().seats); },
+    createSeat: function (seat) {
+      var db = loadLocal();
+      seat.id = uid("agent");
+      seat.handle = handleOf(seat.name);
+      db.seats.push(seat);
+      saveLocal(db);
+      return Promise.resolve(seat);
+    },
+    updateSeat: function (id, patch) {
+      var db = loadLocal();
+      var s = db.seats.filter(function (x) { return x.id === id; })[0];
+      if (s) {
+        Object.assign(s, patch);
+        if (patch.name) s.handle = handleOf(patch.name);
+        saveLocal(db);
+      }
+      return Promise.resolve(s || null);
+    },
+    listProjects: function () { return Promise.resolve(loadLocal().projects); },
+    createProject: function (project) {
+      var db = loadLocal();
+      project.id = uid("room");
+      project.createdAt = new Date().toISOString();
+      db.projects.push(project);
+      saveLocal(db);
+      return Promise.resolve(project);
+    },
+    listMessages: function () { return Promise.resolve(loadLocal().messages); },
+    createMessage: function (msg) {
+      var db = loadLocal();
+      msg.id = uid("msg");
+      msg.createdAt = new Date().toISOString();
+      db.messages.push(msg);
+      saveLocal(db);
+      return Promise.resolve(msg);
+    },
+    listTasks: function () { return Promise.resolve(loadLocal().tasks); },
+    createTask: function (task) {
+      var db = loadLocal();
+      task.id = uid("task");
+      task.createdAt = new Date().toISOString();
+      db.tasks.unshift(task);
+      saveLocal(db);
+      return Promise.resolve(task);
+    },
+    updateTask: function (id, patch) {
+      var db = loadLocal();
+      var t = db.tasks.filter(function (x) { return x.id === id; })[0];
+      if (t) { Object.assign(t, patch); saveLocal(db); }
+      return Promise.resolve(t || null);
+    },
+    listResponses: function () { return Promise.resolve(loadLocal().responses); },
+    createResponse: function (resp) {
+      var db = loadLocal();
+      resp.id = uid("resp");
+      resp.createdAt = new Date().toISOString();
+      resp.mergedToChat = false;
+      db.responses.unshift(resp);
+      saveLocal(db);
+      return Promise.resolve(resp);
+    },
+    updateResponse: function (id, patch) {
+      var db = loadLocal();
+      var r = db.responses.filter(function (x) { return x.id === id; })[0];
+      if (r) { Object.assign(r, patch); saveLocal(db); }
+      return Promise.resolve(r || null);
+    },
+    listDecisions: function () { return Promise.resolve(loadLocal().decisions); },
+    createDecision: function (decision) {
+      var db = loadLocal();
+      decision.id = uid("dec");
+      decision.createdAt = new Date().toISOString();
+      db.decisions.unshift(decision);
+      saveLocal(db);
+      return Promise.resolve(decision);
+    },
+    listActivity: function () { return Promise.resolve(loadLocal().activity); },
+    logActivity: function (actor, action, details, roomId) {
+      var db = loadLocal();
+      var entry = {
+        id: uid("act"), actor: actor, action: action, details: details,
+        roomId: roomId || "general", createdAt: new Date().toISOString()
+      };
+      db.activity.unshift(entry);
+      saveLocal(db);
+      return Promise.resolve(entry);
+    },
+    reset: function () {
+      localStorage.removeItem(LS_KEY);
+      localStorage.removeItem(LS_KEY_V1);
+      loadLocal();
+      return Promise.resolve();
+    }
+  };
+
+  // ---------- SupabaseStore: نفس الواجهة، بعد تسجيل الدخول ----------
+  // يتطلب: config.js فيه supabaseUrl وsupabaseAnonKey، وتحميل supabase-js
+  // من CDN، وتسجيل دخول Ali (RLS في schema.sql يمنع غير المسجلين تمامًا).
+  // ملحوظة أمان: anon/publishable key عام بطبيعته ويحميه RLS؛
+  // service_role ومفتاح Gemini لا يوضعان هنا ولا في أي ملف واجهة أبدًا.
+  // كل دالة ترجع نفس شكل LocalStore بالضبط (roomId لا project_id إلخ)
+  // حتى لا تعرف الواجهة الفرق بين الوضعين.
+  function makeSupabaseStore(client) {
+    function rows(promise) {
+      return promise.then(function (res) {
+        if (res.error) throw res.error;
+        return res.data || [];
+      });
+    }
+    function one(promise) {
+      return promise.then(function (res) {
+        if (res.error) throw res.error;
+        var row = Array.isArray(res.data) ? res.data[0] : res.data;
+        if (!row) throw new Error("لم يرجع الخادم أي صف. تحقق من تسجيل الدخول وصلاحيات RLS.");
+        return row;
+      });
+    }
+    function seatFromRow(r) {
+      return {
+        id: r.id, name: r.name, handle: r.handle || handleOf(r.name), role: r.role,
+        department: r.department || "", connection: r.connection_status,
+        connectionLabel: r.connection_label, method: r.method || "browser",
+        contact: r.contact || "", color: r.color || "#6d5ba8",
+        enabled: r.enabled !== false, note: r.note || ""
+      };
+    }
+    function seatToRow(s) {
+      return {
+        name: s.name, handle: handleOf(s.name), role: s.role,
+        department: s.department || "", connection_status: s.connection,
+        connection_label: s.connectionLabel, method: s.method,
+        contact: s.contact || "", color: s.color, enabled: s.enabled !== false,
+        note: s.note || ""
+      };
+    }
+    function projectFromRow(r) {
+      return {
+        id: r.id, name: r.name, description: r.description || "", goal: r.goal || "",
+        rules: r.rules || "", status: r.status, createdAt: r.created_at
+      };
+    }
+    function messageFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, senderType: r.sender_type,
+        senderId: r.sender_seat_id || r.sender_type, senderName: r.sender_name,
+        body: r.body, recipients: r.recipients || [], mentions: r.mentions || [],
+        routingStatus: r.routing_status || "", createdAt: r.created_at
+      };
+    }
+    function taskFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, title: r.title,
+        description: r.description || "", criteria: r.acceptance_criteria || "",
+        status: r.status, assignee: r.assignee_seat_id || "", createdAt: r.created_at
+      };
+    }
+    function responseFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, taskId: r.task_id, seatId: r.seat_id,
+        body: r.body, status: r.status, mergedToChat: !!r.merged_to_chat,
+        createdAt: r.created_at
+      };
+    }
+    function decisionFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, responseId: r.response_id, taskId: r.task_id,
+        decision: r.decision, note: r.note || "", createdAt: r.created_at
+      };
+    }
+    function activityFromRow(r) {
+      return {
+        id: String(r.id), actor: r.actor, action: r.action, details: r.details || "",
+        roomId: r.project_id || "general", createdAt: r.created_at
+      };
+    }
+    return {
+      mode: "supabase",
+      modeLabel: "متصل بـ Supabase: البيانات على الخادم ومحمية بتسجيل الدخول وRLS. الردود تصل عبر طريقة توصيل كل عضو.",
+      listSeats: function () {
+        return rows(client.from("seats").select("*")
+          .order("sort_order").order("created_at")).then(function (rs) {
+          return rs.map(seatFromRow);
+        });
+      },
+      createSeat: function (seat) {
+        var row = seatToRow(seat);
+        row.id = uid("agent");
+        row.sort_order = 100;
+        return one(client.from("seats").insert(row).select()).then(seatFromRow);
+      },
+      updateSeat: function (id, patch) {
+        var row = {};
+        if (patch.name) { row.name = patch.name; row.handle = handleOf(patch.name); }
+        if (patch.role) row.role = patch.role;
+        if ("department" in patch) row.department = patch.department || "";
+        if (patch.method) row.method = patch.method;
+        if ("contact" in patch) row.contact = patch.contact || "";
+        if (patch.color) row.color = patch.color;
+        if ("enabled" in patch) row.enabled = !!patch.enabled;
+        if (patch.connection) row.connection_status = patch.connection;
+        if (patch.connectionLabel) row.connection_label = patch.connectionLabel;
+        if ("note" in patch) row.note = patch.note || "";
+        return one(client.from("seats").update(row).eq("id", id).select()).then(seatFromRow);
+      },
+      listProjects: function () {
+        return rows(client.from("projects").select("*")
+          .order("sort_order").order("created_at")).then(function (rs) {
+          return rs.map(projectFromRow);
+        });
+      },
+      createProject: function (project) {
+        return one(client.from("projects").insert({
+          id: uid("room"), name: project.name, description: project.description || "",
+          goal: project.goal || "", rules: project.rules || "",
+          status: project.status || "نشط", sort_order: 100
+        }).select()).then(projectFromRow);
+      },
+      listMessages: function () {
+        // أحدث 500 رسالة ثم عكسها لترتيب الشات الطبيعي، حتى لا تختفي
+        // الرسائل الجديدة خلف حدّ يجلب الأقدم فقط.
+        return rows(client.from("messages").select("*")
+          .order("created_at", { ascending: false }).limit(500)).then(function (rs) {
+          return rs.reverse().map(messageFromRow);
+        });
+      },
+      createMessage: function (msg) {
+        return one(client.from("messages").insert({
+          project_id: msg.roomId, sender_type: msg.senderType,
+          sender_seat_id: msg.senderType === "agent" ? msg.senderId : null,
+          sender_name: msg.senderName, body: msg.body,
+          recipients: msg.recipients || [], mentions: msg.mentions || [],
+          routing_status: msg.routingStatus || ""
+        }).select()).then(messageFromRow);
+      },
+      listTasks: function () {
+        return rows(client.from("tasks").select("*")
+          .order("created_at", { ascending: false })).then(function (rs) {
+          return rs.map(taskFromRow);
+        });
+      },
+      createTask: function (task) {
+        return one(client.from("tasks").insert({
+          project_id: task.roomId, title: task.title,
+          description: task.description || "",
+          acceptance_criteria: task.criteria || "", status: task.status,
+          assignee_seat_id: task.assignee || null
+        }).select()).then(taskFromRow);
+      },
+      updateTask: function (id, patch) {
+        var row = {};
+        if (patch.status) row.status = patch.status;
+        if ("assignee" in patch) row.assignee_seat_id = patch.assignee || null;
+        if (patch.roomId) row.project_id = patch.roomId;
+        if (patch.title) row.title = patch.title;
+        if ("description" in patch) row.description = patch.description || "";
+        if ("criteria" in patch) row.acceptance_criteria = patch.criteria || "";
+        return one(client.from("tasks").update(row).eq("id", id).select()).then(taskFromRow);
+      },
+      listResponses: function () {
+        return rows(client.from("responses").select("*")
+          .order("created_at", { ascending: false })).then(function (rs) {
+          return rs.map(responseFromRow);
+        });
+      },
+      createResponse: function (resp) {
+        return one(client.from("responses").insert({
+          project_id: resp.roomId, task_id: resp.taskId, seat_id: resp.seatId,
+          body: resp.body, status: resp.status
+        }).select()).then(responseFromRow);
+      },
+      updateResponse: function (id, patch) {
+        var row = {};
+        if (patch.status) {
+          row.status = patch.status;
+          row.reviewed_at = patch.status === "جديد" ? null : new Date().toISOString();
+        }
+        if ("mergedToChat" in patch) row.merged_to_chat = !!patch.mergedToChat;
+        return one(client.from("responses").update(row).eq("id", id).select()).then(responseFromRow);
+      },
+      listDecisions: function () {
+        return rows(client.from("decisions").select("*")
+          .order("created_at", { ascending: false })).then(function (rs) {
+          return rs.map(decisionFromRow);
+        });
+      },
+      createDecision: function (decision) {
+        return one(client.from("decisions").insert({
+          project_id: decision.roomId || null,
+          response_id: decision.responseId || null, task_id: decision.taskId || null,
+          decision: decision.decision, note: decision.note || ""
+        }).select()).then(decisionFromRow);
+      },
+      listActivity: function () {
+        return rows(client.from("activity_log").select("*")
+          .order("created_at", { ascending: false }).limit(100)).then(function (rs) {
+          return rs.map(activityFromRow);
+        });
+      },
+      logActivity: function (actor, action, details, roomId) {
+        return one(client.from("activity_log").insert({
+          actor: actor, action: action, details: details, project_id: roomId || null
+        }).select()).then(activityFromRow);
+      },
+      reset: function () {
+        return Promise.reject(new Error("إعادة التعيين متاحة في الوضع المحلي التجريبي فقط، لا تمس بيانات Supabase."));
+      }
+    };
+  }
+
+  // وضع خطأ صريح عند نقص الإعداد: لا بيانات محلية متنكرة في زي الخادم.
+  function makeUnavailableStore(message) {
+    var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
+      "createProject", "listMessages", "createMessage", "listTasks", "createTask",
+      "updateTask", "listResponses", "createResponse", "updateResponse",
+      "listDecisions", "createDecision", "listActivity", "logActivity", "reset"];
+    var store = { mode: "unavailable", modeLabel: message };
+    methods.forEach(function (m) {
+      store[m] = function () { return Promise.reject(new Error(message)); };
+    });
+    return store;
+  }
+
+  var cfg = window.HQ_CONFIG || {};
+  var supabaseUrl = String(cfg.supabaseUrl || "").trim();
+  var supabaseAnonKey = String(cfg.supabaseAnonKey || "").trim();
+  var store;
+  var auth = { mode: "local", client: null, configError: "" };
+
+  if (!supabaseUrl && !supabaseAnonKey) {
+    store = LocalStore;
+  } else if (!supabaseUrl || !supabaseAnonKey) {
+    auth.mode = "misconfigured";
+    auth.configError = "إعداد Supabase ناقص في config.js: يلزم supabaseUrl وsupabaseAnonKey معًا، أو تركهما فارغين معًا للوضع المحلي التجريبي.";
+    store = makeUnavailableStore(auth.configError);
+  } else if (!window.supabase || typeof window.supabase.createClient !== "function") {
+    auth.mode = "misconfigured";
+    auth.configError = "تعذر تحميل مكتبة supabase-js من CDN. تحقق من الاتصال بالإنترنت ثم حدّث الصفحة، فلن تُعرض أي بيانات قبل تسجيل الدخول.";
+    store = makeUnavailableStore(auth.configError);
+  } else {
+    // عميل واحد للجلسة والبيانات معًا، والجلسة محفوظة بعد التحديث
+    // وتُجدَّد تلقائيًا (سلوك supabase-js الافتراضي، مصرّح به هنا).
+    var client = window.supabase.createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
+    });
+    auth.mode = "supabase";
+    auth.client = client;
+    store = makeSupabaseStore(client);
+  }
+
+  window.HQStore = store;
+  window.HQAuth = auth;
+  window.HQ_TASK_STATUSES = TASK_STATUSES;
+  window.HQ_RESPONSE_STATUSES = RESPONSE_STATUSES;
+  window.HQ_METHODS = METHODS;
+})();

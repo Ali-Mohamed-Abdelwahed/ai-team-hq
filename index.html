@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="مقر فريق AI: شات جماعي يجمع كل أعضاء الفريق لكل مشاريع Ali، اكتب مرة واحدة وكل عضو يرد من تخصصه.">
+<meta name="theme-color" content="#0b0e17">
+<title>مقر فريق AI | Agents Live Chat</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='6' width='52' height='52' rx='14' fill='%23151a2e'/%3E%3Ccircle cx='24' cy='26' r='7' fill='%23a855f7'/%3E%3Ccircle cx='42' cy='26' r='7' fill='%233b82f6'/%3E%3Crect x='16' y='40' width='32' height='6' rx='3' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script src="config.js"></script>
+<script>
+  // قبل رسم الصفحة: إن كان config مملوءًا يُقفل التطبيق خلف شاشة الدخول
+  // حتى تتحقق الجلسة، فلا تومض أي بيانات لزائر غير مسجل.
+  (function () {
+    var c = window.HQ_CONFIG || {};
+    var hasUrl = !!(c.supabaseUrl && String(c.supabaseUrl).trim());
+    var hasKey = !!(c.supabaseAnonKey && String(c.supabaseAnonKey).trim());
+    if (hasUrl || hasKey) {
+      document.documentElement.classList.add("supabase-mode", "auth-locked");
+    }
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#chatMain">تخطَّ إلى الشات</a>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"><i></i><i></i></span>
+    <span>مقر فريق AI<small>Agents Live Chat · اكتب مرة واحدة وكل عضو يرد من تخصصه</small></span>
+  </div>
+  <div class="top-actions">
+    <span class="mode-badge" id="modeBadge" hidden></span>
+    <span class="user-email" id="userEmail" dir="ltr" hidden></span>
+    <button class="btn btn-ghost-light" id="logoutBtn" type="button" hidden>تسجيل الخروج</button>
+    <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
+    <button class="btn btn-accent" id="addAgentBtn" type="button">+ عضو جديد</button>
+  </div>
+</header>
+
+<!-- شاشة الدخول: تظهر فقط في وضع Supabase قبل وجود جلسة -->
+<section class="login-screen" id="loginScreen" aria-labelledby="loginTitle" hidden>
+  <div class="login-card">
+    <span class="brand-mark login-mark" aria-hidden="true"><i></i><i></i></span>
+    <h1 id="loginTitle">تسجيل الدخول إلى المقر</h1>
+    <p class="login-sub">بيانات الشات والمهام خاصة ومحفوظة في Supabase خلف تسجيل الدخول،
+      والحساب الوحيد المسموح هو حساب Ali. لا يمكن إنشاء حسابات جديدة من هذه الصفحة.</p>
+    <p class="login-loading" id="loginLoading" role="status">جارٍ التحقق من الجلسة…</p>
+    <form id="loginForm" novalidate>
+      <label>البريد الإلكتروني
+        <input id="loginEmail" name="email" type="email" dir="ltr" autocomplete="username"
+               required placeholder="you@example.com">
+      </label>
+      <label>كلمة المرور
+        <input id="loginPassword" name="password" type="password" dir="ltr"
+               autocomplete="current-password" required placeholder="••••••••">
+      </label>
+      <p class="login-error" id="loginError" role="alert" hidden></p>
+      <button class="btn btn-accent btn-block login-submit" id="loginBtn" type="submit">دخول</button>
+    </form>
+    <p class="hint login-hint">نسيت كلمة المرور؟ تُدار من لوحة Supabase فقط،
+      فلا استعادة ذاتية ولا تسجيل جديد من هنا.</p>
+  </div>
+</section>
+
+<div class="app-error" id="appError" role="alert" hidden></div>
+
+<main id="main">
+  <!-- الشات الجماعي هو الشاشة الرئيسية، والغرف على جنب -->
+  <div class="app-shell">
+    <aside class="rooms-panel" aria-label="غرف المشاريع">
+      <div class="rooms-head">
+        <h2>الغرف</h2>
+        <span class="hint" id="roomsCount"></span>
+      </div>
+      <nav class="rooms-list" id="roomsList" aria-label="اختيار غرفة"></nav>
+      <details class="add-room">
+        <summary>+ غرفة مشروع جديدة</summary>
+        <form id="addRoomForm">
+          <label>اسم الغرفة
+            <input name="name" required maxlength="80" placeholder="مثال: مشروع جديد">
+          </label>
+          <label>وصف قصير
+            <input name="description" maxlength="160" placeholder="الغرفة دي لايه؟">
+          </label>
+          <label>هدف المشروع
+            <textarea name="goal" rows="2" placeholder="عايزين نوصل لايه؟"></textarea>
+          </label>
+          <label>قواعد الغرفة
+            <textarea name="rules" rows="2" placeholder="قواعد ملزمة للفريق في المشروع ده"></textarea>
+          </label>
+          <button class="btn btn-accent btn-block" type="submit">إضافة الغرفة</button>
+        </form>
+      </details>
+      <div class="gate" role="note">
+        <strong>بوابة اعتماد Ali:</strong>
+        لا نشر ولا إرسال ولا تنفيذ خارجي في أي مشروع قبل أن يقول Ali «اعتمد».
+      </div>
+      <p class="mode-note" id="modeNote"></p>
+      <p class="mode-note" id="lastCheckNote">آخر فحص ردود: لم يُفحص بعد في هذه الجلسة. الفحص التلقائي الحقيقي يأتي مع الخادم الخلفي لاحقًا.</p>
+    </aside>
+
+    <section class="chat-panel" id="chatMain" aria-label="الشات الجماعي">
+      <div class="chat-head">
+        <div>
+          <h1 id="roomTitle">المجلس العام</h1>
+          <p id="roomDesc"></p>
+        </div>
+        <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
+      </div>
+
+      <div class="member-chips" id="memberChips" role="group" aria-label="أعضاء الفريق واختيار من يرد"></div>
+      <p class="chips-hint">دوس على أي عضو لتشغيله أو إيقافه من الرد. شارة «هيرد» تعني أنه مختار لرسالتك الجاية، وحالة التوصيل مكتوبة بصدق تحت اسمه.</p>
+
+      <div class="messages" id="messages" aria-live="polite"></div>
+
+      <div class="composer">
+        <p class="recipients-preview" id="recipientsPreview" role="status"></p>
+        <form id="composerForm">
+          <label class="sr-only" for="composerText">اكتب رسالتك</label>
+          <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... الكل المختار هيرد، أو اعمل @all أو @Gemini لحد معين"></textarea>
+          <div class="composer-actions">
+            <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button">حزمة تسليم من الرسالة</button>
+            <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
+          </div>
+        </form>
+        <p class="composer-hint">الردود تصل عبر طريقة توصيل كل عضو: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وInstinct عبر المتصفح/البريد بواسطة Muse. ليست شاتًا لحظيًا موحدًا بعد، ورسائل النظام تقول حالة كل رسالة بصدق.</p>
+        <div class="packet-box" id="messagePacketBox" hidden>
+          <label>حزمة التسليم الجاهزة
+            <textarea id="messagePacketText" rows="10" readonly></textarea>
+          </label>
+          <div class="form-row">
+            <button class="btn btn-ghost-light btn-small" id="copyMessagePacketBtn" type="button">نسخ الحزمة</button>
+            <span class="hint" id="messagePacketHint" role="status"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- أقسام مساندة: الفريق والمهام والردود والسجل -->
+  <nav class="support-tabs" role="tablist" aria-label="أقسام مساندة">
+    <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
+    <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام</button>
+    <button type="button" role="tab" data-tab="responses" aria-selected="false">الردود والاعتماد <span class="tab-badge" id="pendingBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
+  </nav>
+
+  <section id="tab-team" class="support-panel" hidden>
+    <div class="section-head">
+      <h2>فريقك يا Ali</h2>
+      <p>اكتب مرة واحدة وكل عضو في الفريق يرد عليك من تخصصه. اختار مين يشارك في الرد، وعدّل أي بطاقة.</p>
+    </div>
+    <div class="stats" id="stats" aria-label="أرقام سريعة"></div>
+    <div class="seats-grid" id="seatsGrid"></div>
+  </section>
+
+  <section id="tab-tasks" class="support-panel" hidden>
+    <div class="section-head">
+      <h2>المهام</h2>
+      <p>مهام كل غرفة لوحدها. صفِّ بالغرفة والعضو والحالة، وأسند، وولّد حزمة مهمة عامة بسياق غرفتها.</p>
+    </div>
+
+    <form id="addTaskForm" class="card form-card">
+      <h3>مهمة جديدة</h3>
+      <label>عنوان المهمة
+        <input name="title" required maxlength="140" placeholder="مثال: مراجعة نصوص صفحة">
+      </label>
+      <label>المطلوب بالتفصيل
+        <textarea name="description" rows="3" placeholder="ما الذي يجب أن يفعله العضو بالضبط؟"></textarea>
+      </label>
+      <label>معايير القبول
+        <textarea name="criteria" rows="2" placeholder="كيف نعرف أن المهمة تمت صح؟"></textarea>
+      </label>
+      <div class="form-row">
+        <label>الغرفة / المشروع
+          <select name="room" id="addTaskRoom"></select>
+        </label>
+        <label>إسناد إلى
+          <select name="assignee" id="addTaskAssignee"></select>
+        </label>
+        <button class="btn btn-accent" type="submit">إضافة المهمة</button>
+      </div>
+    </form>
+
+    <div class="filters-row">
+      <label>الغرفة
+        <select id="taskRoomFilter"></select>
+      </label>
+      <label>العضو
+        <select id="taskSeatFilter"></select>
+      </label>
+    </div>
+    <div class="filters" id="taskFilters" role="group" aria-label="تصفية المهام بالحالة"></div>
+    <div class="tasks-list" id="tasksList"></div>
+
+    <div class="card" id="packet">
+      <h3>حزمة مهمة</h3>
+      <p class="hint">نص جاهز للتسليم لأي عضو: سياق غرفة المهمة وهدفها وقواعدها والمطلوب ومعايير القبول وصيغة الرد.</p>
+      <div class="form-row">
+        <label>المهمة
+          <select id="packetTask"></select>
+        </label>
+        <label>العضو
+          <select id="packetSeat"></select>
+        </label>
+        <button class="btn btn-accent" id="buildPacketBtn" type="button">توليد الحزمة</button>
+      </div>
+      <label class="packet-label">نص الحزمة
+        <textarea id="packetText" rows="14" readonly placeholder="اختر مهمة وعضوًا ثم اضغط «توليد الحزمة»."></textarea>
+      </label>
+      <div class="form-row">
+        <button class="btn btn-ghost-light" id="copyPacketBtn" type="button">نسخ الحزمة</button>
+        <span class="hint" id="copyHint" role="status"></span>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-responses" class="support-panel" hidden>
+    <div class="section-head">
+      <h2>الردود والاعتماد</h2>
+      <p>الصق رد أي عضو وصل عبر طريقته، واضغط «فحص الردود» فوق لدمجه في شات غرفته. ثم يعتمده Ali أو يرفضه، ولا نتيجة تُنفَّذ برا قبل الاعتماد.</p>
+    </div>
+
+    <form id="addResponseForm" class="card form-card">
+      <h3>رد جديد من عضو</h3>
+      <div class="form-row">
+        <label>المهمة
+          <select name="task" id="responseTask" required></select>
+        </label>
+        <label>العضو
+          <select name="seat" id="responseSeat" required></select>
+        </label>
+      </div>
+      <label>نص الرد
+        <textarea name="body" rows="6" required placeholder="الصق رد العضو كما وصل، دون تعديل."></textarea>
+      </label>
+      <button class="btn btn-accent" type="submit">حفظ الرد بانتظار الاعتماد</button>
+    </form>
+
+    <div class="filters-row">
+      <label>تصفية بالغرفة
+        <select id="responseRoomFilter"></select>
+      </label>
+    </div>
+    <div class="responses-list" id="responsesList"></div>
+  </section>
+
+  <section id="tab-log" class="support-panel" hidden>
+    <div class="section-head">
+      <h2>سجل القرارات والنشاط</h2>
+      <p>ما تقرر، ومن قرره، وفي أي غرفة، ومتى.</p>
+    </div>
+    <div class="filters-row">
+      <label>تصفية بالغرفة
+        <select id="logRoomFilter"></select>
+      </label>
+    </div>
+    <div class="card">
+      <ol class="log-list" id="logList"></ol>
+    </div>
+    <div class="danger-zone" id="dangerZone">
+      <button class="btn btn-ghost-light" id="resetBtn" type="button">إعادة تعيين بيانات التجربة المحلية</button>
+      <span class="hint">يمسح بيانات هذا المتصفح فقط ويعيد البذرة الأولى. لا يلمس أي مشروع حي ولا أي حساب.</span>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p id="footerNote">مقر فريق AI · ويب منفصل يملكه Ali</p>
+</footer>
+
+<!-- إضافة / تعديل عضو -->
+<dialog id="agentDialog" aria-labelledby="agentDialogTitle">
+  <form id="agentForm" method="dialog">
+    <h2 id="agentDialogTitle">عضو جديد في الفريق</h2>
+    <p class="hint">بلا كلمات مرور ولا مفاتيح هنا أبدًا. العضو الجديد يظهر في الشات والبطاقات فورًا بحالة «بانتظار التفعيل»، والتحقق والتوصيل الفعلي خطوة لاحقة بموافقة Ali.</p>
+    <input type="hidden" name="id" id="agentId">
+    <label>اسم العضو
+      <input name="name" id="agentName" required maxlength="40" placeholder="مثال: Perplexity">
+    </label>
+    <label>الدور / التخصص
+      <input name="role" id="agentRole" maxlength="160" placeholder="مثال: بحث بمصادر وروابط">
+    </label>
+    <label>القسم
+      <input name="department" id="agentDepartment" maxlength="60" placeholder="مثال: قسم البحث">
+    </label>
+    <label>طريقة التوصيل
+      <select name="method" id="agentMethod">
+        <option value="api">API مباشر (مفتاح على الخادم لاحقًا)</option>
+        <option value="email">بريد إلكتروني (يُرسل له ورده يظهر هنا)</option>
+        <option value="browser" selected>متصفح عبر Muse</option>
+        <option value="files">جسر ملفات على كمبيوتر Ali</option>
+        <option value="chat">محادثة مباشرة</option>
+      </select>
+    </label>
+    <label>بريد أو معرّف تواصل (اختياري)
+      <input name="contact" id="agentContact" maxlength="120" placeholder="بريد العضو أو معرّفه، بلا كلمة مرور">
+    </label>
+    <div class="form-row">
+      <label>لون العضو
+        <input type="color" name="color" id="agentColor" value="#8b5cf6">
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="enabled" id="agentEnabled" checked>
+        مفعّل للرد (شارة «هيرد»)
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost-light" type="button" id="agentCancelBtn">إلغاء</button>
+      <button class="btn btn-accent" type="submit" id="agentSaveBtn">إضافة العضو</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- مكتبة supabase-js الرسمية من CDN: تُستخدم فقط إن مُلئ config.js،
+     وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
