@@ -542,6 +542,11 @@
      وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="store.js"></script>
+<!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
+     وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->
+<script src="vendor/marked-18.4.4.umd.js"></script>
+<script src="vendor/dompurify-3.5.2.min.js"></script>
+<script src="markdown.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

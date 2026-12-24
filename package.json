@@ -1,0 +1,11 @@
+{
+  "description": "مقر فريق AI — موقع ثابت Vanilla JS + Supabase. package.json للاختبارات المحلية فقط، لا خطوة بناء للنشر.",
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  },
+  "name": "ai-team-hq",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\""
+  }
+}

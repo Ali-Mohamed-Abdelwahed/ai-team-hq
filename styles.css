@@ -171,6 +171,52 @@ main{max-width:1240px;margin:0 auto;padding:18px clamp(12px,3vw,32px) 56px}
 .msg-system .msg-meta{justify-content:center}
 .mention{color:#93c5fd;font-weight:700}
 .msg-ali .mention{color:#bfdbfe}
+
+/* Markdown رسائل الأعضاء بعد التنقية (markdown.js): فقرات وقوائم
+   وجداول وكود داخل الفقاعة، مع بقاء الاتجاه RTL والعربي كما هو.
+   الكود وحده LTR. الجدول يتمرر أفقيًا داخل الفقاعة لا يكسرها. */
+.msg-body.md,.disc-reply .msg-body.md{white-space:normal;overflow-wrap:anywhere}
+.msg-body.md>:first-child{margin-top:0}
+.msg-body.md>:last-child{margin-bottom:0}
+.msg-body.md p{margin:.45em 0}
+.msg-body.md h1,.msg-body.md h2,.msg-body.md h3,
+.msg-body.md h4,.msg-body.md h5,.msg-body.md h6{margin:.7em 0 .35em;line-height:1.5}
+.msg-body.md h1{font-size:1.3em}.msg-body.md h2{font-size:1.2em}
+.msg-body.md h3{font-size:1.1em}.msg-body.md h4,
+.msg-body.md h5,.msg-body.md h6{font-size:1em}
+.msg-body.md ul,.msg-body.md ol{margin:.45em 0;padding-inline-start:1.5em}
+.msg-body.md li{margin:.2em 0}
+.msg-body.md blockquote{
+  margin:.5em 0;padding:.25em .8em;border-inline-start:3px solid var(--mauve);
+  color:var(--ink-soft);background:rgba(255,255,255,.04);border-radius:8px;
+}
+.msg-body.md a{color:#93c5fd;text-decoration:underline;overflow-wrap:anywhere}
+.msg-body.md code{
+  font-family:ui-monospace,Consolas,monospace;font-size:.92em;direction:ltr;
+  unicode-bidi:embed;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.14);
+  border-radius:6px;padding:.05em .35em;
+}
+.msg-body.md pre{
+  position:relative;direction:ltr;text-align:left;overflow-x:auto;
+  background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.16);
+  border-radius:12px;padding:12px 14px;margin:.55em 0;
+}
+.msg-body.md pre code{background:none;border:none;padding:0;white-space:pre}
+.md-copy-btn{
+  position:absolute;top:6px;inset-inline-end:6px;cursor:pointer;
+  background:rgba(255,255,255,.1);color:var(--ink);border:1px solid rgba(255,255,255,.25);
+  border-radius:999px;padding:2px 12px;font-size:.78rem;font-family:inherit;
+}
+.md-copy-btn:hover{background:rgba(255,255,255,.2)}
+.msg-body.md table{
+  display:block;overflow-x:auto;border-collapse:collapse;margin:.55em 0;max-width:100%;
+}
+.msg-body.md th,.msg-body.md td{
+  border:1px solid rgba(255,255,255,.22);padding:6px 10px;text-align:start;
+}
+.msg-body.md th{background:rgba(255,255,255,.08);font-weight:700}
+.msg-body.md hr{border:none;border-top:1px solid rgba(255,255,255,.25);margin:.8em 0}
+.md-file-path{color:var(--muted);font-size:.92em;overflow-wrap:anywhere}
 .routing-chip{
   border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:0 8px;font-size:.75rem;
 }

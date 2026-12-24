@@ -1051,7 +1051,7 @@
             '<div class="msg-name"><span' + (seat ? ' style="color:' + esc(seat.color) + '"' : "") + '>' +
             esc(seat ? seatLabel(seat) : reply.seatId) + '</span>' +
             '<span class="hint">' + esc(fmtDate(reply.createdAt)) + '</span></div>' +
-            '<div class="msg-body">' + highlightMentions(esc(reply.body)) + '</div></article>';
+            agentBodyHtml(reply.body) + '</article>';
         }).join("");
         var skipped = skippedInRound(session, r);
         if (skipped.length) {
@@ -1063,7 +1063,7 @@
       if (session.synthesis || round === 4) {
         thread += '<h4>الجولة ٤: تركيب Muse وتوصيته</h4>' +
           (session.synthesis
-            ? '<article class="disc-reply disc-synthesis"><div class="msg-body">' + esc(session.synthesis) + '</div></article>'
+            ? '<article class="disc-reply disc-synthesis">' + agentBodyHtml(session.synthesis) + '</article>'
             : '<p class="disc-empty">لسه مفيش تركيب. ولّد حزمة الجولة ٤ لـ Muse، والصق تركيبه تحت.</p>');
       }
       thread += '</div>';
@@ -1118,12 +1118,31 @@
       }
       return head + thread + controls + '</article>';
     }).join("");
+    enhanceMarkdown(box);
   }
 
 
   // ---------- رسائل الشات ----------
   function highlightMentions(escaped) {
     return escaped.replace(/@([^\s@،,.!?؟:;()[\]{}"']+)/g, '<span class="mention" dir="ltr">@$1</span>');
+  }
+  // جسم الرسالة: رسائل الأعضاء فقط تُعرض Markdown آمنًا (marked ثم
+  // DOMPurify في markdown.js)، وردود النقاش وتركيب الجولة ٤ كذلك
+  // لأنها محتوى أعضاء. رسائل Ali والنظام تبقى نصًا مهربًا كما كانت،
+  // فلا نوسع سطح الحقن بلا حاجة. لو غابت المكتبات أو فشل التحويل،
+  // نرجع للنص المهرب القديم بدل أي HTML غير منقّى.
+  function agentBodyHtml(body) {
+    var html = window.HQMarkdown && window.HQMarkdown.renderAgentMarkdown(body);
+    if (html == null) {
+      return '<div class="msg-body">' + highlightMentions(esc(body)) + "</div>";
+    }
+    return '<div class="msg-body md">' + html + "</div>";
+  }
+  function plainBodyHtml(body) {
+    return '<div class="msg-body">' + highlightMentions(esc(body)) + "</div>";
+  }
+  function enhanceMarkdown(root) {
+    if (window.HQMarkdown) window.HQMarkdown.enhance(root);
   }
   // شرائح حالة التسليم تحت رسالة Ali: الدليل الوحيد على التنبيه والرد
   // هو صف message_deliveries، لا مجرد ذكر الاسم في المنشن. عضو غير
@@ -1230,7 +1249,7 @@
         '<div class="msg-name"><span style="color:' + esc(color) + '">' + esc(m.senderName) + "</span>" +
         (recipients.length ? '<span class="hint">إلى: ' + esc(recipients.join("، ")) + "</span>" : "") +
         "</div>" +
-        '<div class="msg-body">' + highlightMentions(esc(m.body)) + "</div>" +
+        (m.senderType === "agent" ? agentBodyHtml(m.body) : plainBodyHtml(m.body)) +
         deliveryChipsHtml(m) +
         '<div class="msg-meta"><time>' + esc(fmtDate(m.createdAt)) + "</time>" +
         (m.routingStatus ? '<span class="routing-chip">' + esc(m.routingStatus) + "</span>" : "") +
@@ -1239,6 +1258,7 @@
           : "") +
         "</div></article>";
     }).join("") + typingHtml;
+    enhanceMarkdown(box);
     box.scrollTop = scrollBottom ? box.scrollHeight : prevTop;
   }
 
