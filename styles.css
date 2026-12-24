@@ -544,3 +544,15 @@ body.sidebar-collapsed .rooms-panel{display:none}
 @media (max-width:860px){
   body.sidebar-collapsed .app-shell{grid-template-rows:minmax(0,1fr)}
 }
+/* إلغاء سكرول الصفحة كلها: السكرول الوحيد داخل الشات والشريط الجانبي */
+html,body{height:100%}
+body{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.topbar{flex:none}
+main{flex:1;min-height:0;width:100%}
+.app-shell{height:100%}
+.login-screen{flex:1;min-height:0;overflow-y:auto}
+.messages{scrollbar-width:thin;scrollbar-color:rgba(167,139,250,.45) transparent}
+.messages::-webkit-scrollbar{width:8px}
+.messages::-webkit-scrollbar-thumb{background:rgba(167,139,250,.4);border-radius:999px}
+.messages::-webkit-scrollbar-track{background:transparent}
+@media (max-width:860px){.app-shell{height:100%}}
