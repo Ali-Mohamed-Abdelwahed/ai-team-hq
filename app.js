@@ -2001,6 +2001,15 @@
   $("sidebarToggleBtn").addEventListener("click", function () {
     setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
   });
+  $("stopAgentsBtn").addEventListener("click", function () {
+    store.stopAgentSessions(state.roomId).then(function (count) {
+      $("recipientsPreview").textContent = count
+        ? "وقفت محادثة الأعضاء الجارية، وهييجي ملخص واحد بعد آخر رد."
+        : "مفيش محادثة أعضاء شغالة في الغرفة دي دلوقتي.";
+    }).catch(function (err) {
+      $("recipientsPreview").textContent = "تعذر الإيقاف: " + String((err && err.message) || err);
+    });
+  });
   $("shortcutsBtn").addEventListener("click", function () {
     var dlg = $("shortcutsDialog");
     if (dlg && typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
