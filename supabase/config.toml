@@ -1,0 +1,5 @@
+# إعداد دوال Supabase Edge لمقر فريق AI.
+# verify_jwt=true: لا نداء بلا جلسة مسجلة أو مفتاح service_role،
+# والدالة نفسها تتحقق من المستخدم ومن وضع الطابور فوق ذلك.
+[functions.dispatch-gemini]
+verify_jwt = true

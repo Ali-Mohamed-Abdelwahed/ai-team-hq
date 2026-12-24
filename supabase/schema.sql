@@ -437,3 +437,161 @@ insert into public.activity_log (project_id, actor, action, details)
 select 'general', 'Muse', 'إنشاء المقر',
        'بُني مقر فريق AI العام: شات جماعي هو القلب، والمشاريع غرف داخله، وكل الكراسي أولًا ثم التوصيل واحدًا واحدًا. لا تنفيذ خارجي قبل اعتماد Ali.'
 where not exists (select 1 from public.activity_log);
+
+-- ---------- البث اللحظي لرسائل الشات (Realtime) ----------
+-- إعادة تشغيل هذا الملف تفعّل ظهور أي رسالة جديدة/معدلة/محذوفة في
+-- public.messages داخل صفحة المقر فورًا دون تحديث يدوي. الإضافة
+-- محروسة بفحص pg_publication_tables فلا خطأ ولا تكرار عند إعادة
+-- التشغيل، وRLS أعلاه يبقى كما هو ويحكم من تصله الأحداث (المسجلون
+-- فقط، وanon مسحوب الصلاحيات). هذا بث لرسائل المقر المسجلة فقط،
+-- ولا يعني أن أي عضو خارجي متصل أو سيرد تلقائيًا.
+alter table public.messages replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication where pubname = 'supabase_realtime'
+  ) then
+    create publication supabase_realtime for table public.messages;
+  elsif not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'messages'
+  ) then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+end;
+$$;
+
+-- ---------- طابور تسليم الرسائل للأعضاء (message_deliveries) ----------
+-- المنشن وحده لا ينبّه أحدًا: كل رسالة من Ali تُنشئ صف تسليم لكل
+-- مستلم (recipients موسّعة أصلًا، فـ @all تصل هنا سبعة معرّفات)،
+-- وحالة الصف هي الدليل الوحيد على التنبيه والرد:
+--   pending     في الطابور لعضو موصول فعليًا وطريقه مفعّل
+--   notified    سُلّمت فعلًا لطريق العضو (إيميل قُبل، حزمة فُتحت...)
+--   processing  العضو/الخادم يجهّز الرد الآن
+--   replied     ردّه سُجّل في messages وreply_message_id يشير إليه
+--   failed      فشلت محاولة، والسبب الآمن في last_error
+--   skipped     تُخطّي عمدًا بقرار موثق
+--   unconnected العضو غير موصول بعد: لم يصله أي تنبيه، ولا يُترك
+--               «pending» كاذبًا إلى الأبد
+-- العضو يُعد موصولًا فقط حين seats.connection_status = 'connected'،
+-- وهو ما لا يُضبط إلا بعد تفعيل طريقه ونجاح اختبار قبوله. لذلك
+-- Gemini يبقى unconnected حتى تُنشر دالة dispatch-gemini ويُضبط
+-- سرّها ويُقلب كرسيه إلى connected بSQL موثق في SETUP.md.
+-- الكتابة في هذا الجدول للخادم فقط: الواجهة تقرأ ولا تكتب، فلا
+-- يستطيع متصفح ادعاء «تم التنبيه» أو «رد» دون دليل.
+create table if not exists public.message_deliveries (
+  id               uuid primary key default gen_random_uuid(),
+  message_id       uuid not null references public.messages(id) on delete cascade,
+  seat_id          text not null references public.seats(id) on delete cascade,
+  status           text not null default 'pending'
+                   check (status in ('pending','notified','processing','replied','failed','skipped','unconnected')),
+  adapter          text not null default 'none'
+                   check (adapter in ('none','muse-bridge','gemini-api','browser-relay','email','file-bridge','api')),
+  attempts         int  not null default 0 check (attempts >= 0),
+  last_error       text not null default '',
+  notified_at      timestamptz,
+  replied_at       timestamptz,
+  reply_message_id uuid references public.messages(id) on delete set null,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  unique (message_id, seat_id)
+);
+
+create index if not exists message_deliveries_message_idx
+  on public.message_deliveries(message_id);
+create index if not exists message_deliveries_queue_idx
+  on public.message_deliveries(seat_id, status, created_at);
+
+drop trigger if exists message_deliveries_set_updated_at on public.message_deliveries;
+create trigger message_deliveries_set_updated_at
+  before update on public.message_deliveries
+  for each row execute function public.set_updated_at();
+
+-- RLS: المسجل يقرأ فقط، وanon لا شيء. الإدخال من التريجر أدناه
+-- (security definer) والتحديث من دوال الخادم بمفتاح service_role
+-- الذي يتجاوز RLS؛ لا سياسة كتابة للمتصفح عمدًا.
+alter table public.message_deliveries enable row level security;
+drop policy if exists message_deliveries_authenticated_select on public.message_deliveries;
+create policy message_deliveries_authenticated_select
+  on public.message_deliveries for select to authenticated using (true);
+revoke all on public.message_deliveries from anon;
+revoke insert, update, delete on public.message_deliveries from authenticated;
+grant select on public.message_deliveries to authenticated;
+
+-- إنشاء صفوف التسليم عند إدخال رسالة Ali فقط. المعرّفات غير
+-- الصالحة تُتجاهل بالربط مع seats، والتكرار يمنعه القيد الفريد مع
+-- on conflict do nothing، فرسائل النظام والردود لا تولّد تسليمات
+-- ولا حلقات. security definer لأن المتصفح لا يملك كتابة هنا.
+create or replace function public.create_message_deliveries()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.message_deliveries (message_id, seat_id, status, adapter)
+  select
+    new.id,
+    s.id,
+    case when s.connection_status = 'connected' then 'pending' else 'unconnected' end,
+    case
+      when s.connection_status <> 'connected' then 'none'
+      when s.id = 'muse' then 'muse-bridge'
+      when s.id = 'gemini' then 'gemini-api'
+      when s.method = 'chat' then 'muse-bridge'
+      when s.method = 'api' then 'api'
+      when s.method = 'email' then 'email'
+      when s.method = 'files' then 'file-bridge'
+      else 'browser-relay'
+    end
+  from (select distinct unnest(new.recipients) as recipient_id) r
+  join public.seats s on s.id = r.recipient_id
+  on conflict (message_id, seat_id) do nothing;
+  return new;
+end;
+$$;
+revoke execute on function public.create_message_deliveries() from public, anon, authenticated;
+
+drop trigger if exists messages_create_deliveries on public.messages;
+create trigger messages_create_deliveries
+  after insert on public.messages
+  for each row
+  when (new.sender_type = 'ali')
+  execute function public.create_message_deliveries();
+
+-- لا تعبئة رجعية لرسائل قديمة: حالتها التاريخية غير موثقة، وصفوف
+-- «pending» لها الآن ستكون ادعاءً كاذبًا. إن أراد Ali يومًا تعبئة
+-- آخر رسائله فقط بعد مراجعتها، يفك تعليق الكتلة التالية بنفسه:
+-- insert into public.message_deliveries (message_id, seat_id, status, adapter)
+-- select m.id, s.id,
+--        case when s.connection_status = 'connected' then 'pending' else 'unconnected' end,
+--        case when s.connection_status = 'connected' then 'browser-relay' else 'none' end
+-- from public.messages m
+-- cross join lateral unnest(m.recipients) as r(recipient_id)
+-- join public.seats s on s.id = r.recipient_id
+-- where m.sender_type = 'ali' and m.created_at > now() - interval '1 day'
+-- on conflict (message_id, seat_id) do nothing;
+
+-- بث لحظي لحالات التسليم حتى تتحدث الشرائح تحت الرسالة فورًا.
+alter table public.message_deliveries replica identity full;
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication where pubname = 'supabase_realtime'
+  ) then
+    create publication supabase_realtime for table public.message_deliveries;
+  elsif not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'message_deliveries'
+  ) then
+    alter publication supabase_realtime add table public.message_deliveries;
+  end if;
+end;
+$$;
