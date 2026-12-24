@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { handleRequest } from "../supabase/functions/muse-bridge/index.ts";
+import { handleRequest, parseReportRequest, normalizeMemoryBody } from "../supabase/functions/muse-bridge/index.ts";
+import { buildGeminiRequest } from "../supabase/functions/dispatch-gemini/index.ts";
 
 const SECRET = "test-bridge-secret-123";
+const AG_SECRET = "test-antigravity-secret-789";
 const SERVICE = "test-service-key-456";
 const NOW = new Date("2026-12-24T12:00:00.000Z");
 
@@ -33,6 +35,7 @@ class Query {
   eq(col, value) { this.filters.push((r) => r[col] === value); return this; }
   in(col, values) { this.filters.push((r) => values.includes(r[col])); return this; }
   lt(col, value) { this.filters.push((r) => String(r[col] || "") < String(value)); return this; }
+  gte(col, value) { this.filters.push((r) => String(r[col] || "") >= String(value)); return this; }
   order(col, opts = {}) {
     this.orders.push({ col, ascending: opts.ascending !== false });
     return this;
@@ -138,17 +141,61 @@ function makeDb(overrides = {}) {
   return db;
 }
 
-function deps(db, envOverrides = {}) {
+function deps(db, envOverrides = {}, extra = {}) {
   return {
     env: {
       MUSE_BRIDGE_SECRET: SECRET,
+      ANTIGRAVITY_BRIDGE_SECRET: AG_SECRET,
       SUPABASE_URL: "https://example.invalid",
       SUPABASE_SERVICE_ROLE_KEY: SERVICE,
       ...envOverrides,
     },
     createClient: async () => db.client,
     now: () => NOW,
+    ...extra,
   };
+}
+
+// تسليم Instinct ١ أقدم من تسليم Muse الافتراضي، حتى يثبت أن حجز
+// كل كرسي لا يسرق الأقدم عالميًا بل الأقدم داخل طابوره هو فقط.
+function addInstinctDelivery(db, overrides = {}) {
+  db.messages.push({
+    id: "msg-instinct", project_id: "general", sender_type: "ali",
+    sender_seat_id: null, sender_name: "Ali", body: "@instinct1 راجع الخطة",
+    recipients: ["instinct"], mentions: ["instinct1"],
+    routing_status: "اتسجلت في الغرفة",
+    created_at: "2026-12-24T11:20:00.000Z",
+  });
+  db.message_deliveries.push({
+    id: "del-instinct", message_id: "msg-instinct", seat_id: "instinct",
+    adapter: "email", status: "pending", attempts: 0,
+    last_error: "", notified_at: null, replied_at: null,
+    reply_message_id: null,
+    created_at: "2026-12-24T11:20:00.000Z",
+    updated_at: "2026-12-24T11:20:00.000Z",
+    ...overrides,
+  });
+}
+
+// تسليم Instinct ٢ بنفس adapter email بتاع Instinct ١ عمدًا، وأقدم
+// منه، حتى يثبت أن العزل بالكرسي وحده لا بالـadapter.
+function addInstinct2Delivery(db, overrides = {}) {
+  db.messages.push({
+    id: "msg-instinct-2", project_id: "general", sender_type: "ali",
+    sender_seat_id: null, sender_name: "Ali", body: "@instinct2 دقق الأرقام",
+    recipients: ["instinct-2"], mentions: ["instinct2"],
+    routing_status: "اتسجلت في الغرفة",
+    created_at: "2026-12-24T11:15:00.000Z",
+  });
+  db.message_deliveries.push({
+    id: "del-instinct-2seat", message_id: "msg-instinct-2",
+    seat_id: "instinct-2", adapter: "email", status: "pending",
+    attempts: 0, last_error: "", notified_at: null, replied_at: null,
+    reply_message_id: null,
+    created_at: "2026-12-24T11:15:00.000Z",
+    updated_at: "2026-12-24T11:15:00.000Z",
+    ...overrides,
+  });
 }
 
 function req(body, headers = {}, method = "POST") {
@@ -181,6 +228,16 @@ test("status GET is public and content-free", async () => {
       message_id: "msg-2",
       created_at: "2026-12-24T11:40:00.000Z",
     },
+    instinct_pending_count: 0,
+    instinct_processing_count: 0,
+    instinct_latest_pending: null,
+    instinct2_pending_count: 0,
+    instinct2_processing_count: 0,
+    instinct2_latest_pending: null,
+    antigravity_configured: true,
+    antigravity_pending_count: 0,
+    antigravity_processing_count: 0,
+    antigravity_latest_pending: null,
   });
   const raw = JSON.stringify(body);
   assert.ok(!raw.includes("اتوصل"));
@@ -430,6 +487,326 @@ test("CORS preflight allows bridge secret header; unknown action rejected", asyn
   assert.equal((await res.json()).error, "unknown_action");
 });
 
+// ---------- كرسي Instinct ١ عبر جسر Gmail ----------
+test("status includes instinct counts without changing muse fields", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  db.message_deliveries.push(
+    { id: "del-instinct-2", message_id: "msg-i2", seat_id: "instinct", adapter: "email", status: "failed", attempts: 1, created_at: "2026-12-24T11:25:00.000Z", updated_at: "2026-12-24T11:25:00.000Z" },
+    { id: "del-instinct-3", message_id: "msg-i3", seat_id: "instinct", adapter: "email", status: "processing", attempts: 1, created_at: "2026-12-24T11:26:00.000Z", updated_at: "2026-12-24T11:26:00.000Z" },
+    // نفس الكرسي بـadapter غلط لا يُحسب: التقييد بالكرسي وadapter معًا.
+    { id: "del-instinct-x", message_id: "msg-ix", seat_id: "instinct", adapter: "browser-relay", status: "pending", attempts: 0, created_at: "2026-12-24T11:27:00.000Z", updated_at: "2026-12-24T11:27:00.000Z" },
+  );
+  const res = await handleRequest(req(null, {}, "GET"), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.pending_count, 1);
+  assert.equal(body.processing_count, 0);
+  assert.equal(body.latest_pending.delivery_id, "del-1");
+  assert.equal(body.instinct_pending_count, 2);
+  assert.equal(body.instinct_processing_count, 1);
+  assert.deepEqual(body.instinct_latest_pending, {
+    delivery_id: "del-instinct-2",
+    message_id: "msg-i2",
+    created_at: "2026-12-24T11:25:00.000Z",
+  });
+  assert.ok(!JSON.stringify(body).includes("راجع الخطة"));
+});
+
+test("instinct claim takes only instinct delivery; muse claim unaffected", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db); // أقدم من تسليم Muse
+  let res = await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db));
+  let body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.delivery.id, "del-instinct");
+  assert.equal(body.delivery.seat_id, "instinct");
+  assert.equal(body.delivery.adapter, "email");
+  assert.equal(body.delivery.status, "processing");
+  assert.equal(body.message.id, "msg-instinct");
+  const museDelivery = db.message_deliveries.find((d) => d.id === "del-1");
+  assert.equal(museDelivery.status, "pending");
+  assert.equal(museDelivery.attempts, 0);
+
+  // حجز Muse الافتراضي بعده يأخذ تسليمه هو، لا يلمس Instinct.
+  res = await handleRequest(req({ action: "claim" }, auth), deps(db));
+  body = await res.json();
+  assert.equal(body.delivery.id, "del-1");
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-instinct").attempts, 1);
+
+  // تسليم محدد من كرسي آخر غير مرئي أصلًا: 404 لا تسريب ولا حجز.
+  const crossDb = makeDb();
+  addInstinctDelivery(crossDb);
+  res = await handleRequest(
+    req({ action: "claim", seat_id: "instinct", delivery_id: "del-1" }, auth),
+    deps(crossDb));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error, "delivery_not_found");
+  assert.equal(
+    crossDb.message_deliveries.find((d) => d.id === "del-1").status, "pending");
+});
+
+test("unknown seat is rejected 400 before any read or write", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  for (const seatId of ["gemini", "instinct-3", "chatgpt", 42]) {
+    for (const payload of [
+      { action: "claim", seat_id: seatId },
+      { action: "reply", seat_id: seatId, delivery_id: "del-1", body: "رد" },
+      { action: "fail", seat_id: seatId, delivery_id: "del-1", error: "x" },
+    ]) {
+      const res = await handleRequest(req(payload, auth), deps(db));
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).error, "unknown_seat");
+    }
+  }
+  assert.ok(db.message_deliveries.every(
+    (d) => d.status === "pending" && d.attempts === 0));
+  assert.equal(db.messages.filter((m) => m.sender_type === "agent").length, 0);
+});
+
+test("instinct reply inserts as Instinct ١, marks only its delivery, dispatches Gemini", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db));
+  const fetchCalls = [];
+  const fetchFn = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true };
+  };
+  const res = await handleRequest(
+    req({
+      action: "reply", seat_id: "instinct", delivery_id: "del-instinct",
+      body: "راجعت الخطة، وعندي ملحوظة. @Gemini راجع الرقم ده، و@Muse لخّص لعلي.",
+    }, auth),
+    deps(db, {}, { fetchFn }),
+  );
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  const replies = db.messages.filter((m) => m.sender_seat_id === "instinct");
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].sender_name, "Instinct ١");
+  assert.equal(replies[0].sender_type, "agent");
+  assert.equal(replies[0].project_id, "general");
+  assert.equal(replies[0].routing_status, "رد Instinct ١ عبر جسر Gmail");
+  assert.deepEqual(replies[0].recipients, ["gemini", "muse"]);
+  assert.deepEqual(replies[0].mentions, ["Gemini", "Muse"]);
+  assert.equal(body.reply_message_id, replies[0].id);
+
+  const instinctDelivery =
+    db.message_deliveries.find((d) => d.id === "del-instinct");
+  assert.equal(instinctDelivery.status, "replied");
+  assert.equal(instinctDelivery.reply_message_id, replies[0].id);
+  const museDelivery = db.message_deliveries.find((d) => d.id === "del-1");
+  assert.equal(museDelivery.status, "pending");
+  assert.equal(museDelivery.reply_message_id, null);
+
+  // منشن Gemini من رد Instinct يصحّيه من الخادم زي منشن Muse بالظبط.
+  assert.equal(fetchCalls.length, 1);
+  assert.match(fetchCalls[0].url, /\/functions\/v1\/dispatch-gemini$/);
+  assert.deepEqual(JSON.parse(fetchCalls[0].init.body),
+    { message_id: replies[0].id });
+});
+
+test("instinct self-mention @instinct1 creates no self recipient", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db));
+  const res = await handleRequest(
+    req({
+      action: "reply", seat_id: "instinct", delivery_id: "del-instinct",
+      body: "أنا @instinct1 وخلصت المهمة، مفيش خطوة تانية مني.",
+    }, auth),
+    deps(db),
+  );
+  assert.equal(res.status, 200);
+  const reply = db.messages.find((m) => m.sender_seat_id === "instinct");
+  assert.deepEqual(reply.recipients, []);
+  assert.deepEqual(reply.mentions, []);
+});
+
+test("fail is seat-scoped: wrong seat cannot fail instinct delivery", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db, { status: "processing", attempts: 1 });
+  let res = await handleRequest(
+    req({ action: "fail", delivery_id: "del-instinct", error: "no reply" }, auth),
+    deps(db));
+  assert.equal(res.status, 404);
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-instinct").status,
+    "processing");
+
+  res = await handleRequest(
+    req({
+      action: "fail", seat_id: "instinct",
+      delivery_id: "del-instinct", error: "no email reply in time",
+    }, auth),
+    deps(db));
+  assert.equal(res.status, 200);
+  const instinctDelivery =
+    db.message_deliveries.find((d) => d.id === "del-instinct");
+  assert.equal(instinctDelivery.status, "failed");
+  assert.equal(instinctDelivery.last_error, "no email reply in time");
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-1").status, "pending");
+});
+
+// ---------- كرسي Instinct ٢ عبر جسر Gmail منفصل ----------
+test("status instinct2 counts are isolated from instinct despite same adapter", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  addInstinct2Delivery(db);
+  db.message_deliveries.push(
+    { id: "del-i2-failed", message_id: "msg-i2f", seat_id: "instinct-2", adapter: "email", status: "failed", attempts: 1, created_at: "2026-12-24T11:18:00.000Z", updated_at: "2026-12-24T11:18:00.000Z" },
+    { id: "del-i2-proc", message_id: "msg-i2p", seat_id: "instinct-2", adapter: "email", status: "processing", attempts: 1, created_at: "2026-12-24T11:19:00.000Z", updated_at: "2026-12-24T11:19:00.000Z" },
+    { id: "del-i2-x", message_id: "msg-i2x", seat_id: "instinct-2", adapter: "browser-relay", status: "pending", attempts: 0, created_at: "2026-12-24T11:21:00.000Z", updated_at: "2026-12-24T11:21:00.000Z" },
+  );
+  const res = await handleRequest(req(null, {}, "GET"), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.pending_count, 1);
+  assert.equal(body.instinct_pending_count, 1);
+  assert.equal(body.instinct_processing_count, 0);
+  assert.equal(body.instinct_latest_pending.delivery_id, "del-instinct");
+  assert.equal(body.instinct2_pending_count, 2);
+  assert.equal(body.instinct2_processing_count, 1);
+  assert.deepEqual(body.instinct2_latest_pending, {
+    delivery_id: "del-i2-failed",
+    message_id: "msg-i2f",
+    created_at: "2026-12-24T11:18:00.000Z",
+  });
+  assert.ok(!JSON.stringify(body).includes("دقق الأرقام"));
+});
+
+test("instinct-2 claim never cross-claims instinct delivery and vice versa", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  addInstinct2Delivery(db); // أقدم، وبنفس adapter email
+  let res = await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db));
+  let body = await res.json();
+  assert.equal(body.delivery.id, "del-instinct");
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-instinct-2seat").status,
+    "pending");
+
+  res = await handleRequest(
+    req({ action: "claim", seat_id: "instinct-2" }, auth), deps(db));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.delivery.id, "del-instinct-2seat");
+  assert.equal(body.delivery.seat_id, "instinct-2");
+  assert.equal(body.delivery.adapter, "email");
+  assert.equal(body.message.id, "msg-instinct-2");
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-instinct").attempts, 1);
+
+  // تسليم محدد من الكرسي الشقيق غير مرئي في الاتجاهين: 404 بلا لمس.
+  const crossDb = makeDb();
+  addInstinctDelivery(crossDb);
+  addInstinct2Delivery(crossDb);
+  for (const [seatId, deliveryId] of [
+    ["instinct-2", "del-instinct"],
+    ["instinct", "del-instinct-2seat"],
+  ]) {
+    res = await handleRequest(
+      req({ action: "claim", seat_id: seatId, delivery_id: deliveryId }, auth),
+      deps(crossDb));
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, "delivery_not_found");
+  }
+  assert.ok(crossDb.message_deliveries
+    .filter((d) => d.adapter === "email")
+    .every((d) => d.status === "pending" && d.attempts === 0));
+
+  // fail من الكرسي الشقيق بنفس الـadapter لا يلمس التسليم أيضًا.
+  res = await handleRequest(
+    req({
+      action: "fail", seat_id: "instinct",
+      delivery_id: "del-instinct-2seat", error: "wrong seat",
+    }, auth),
+    deps(crossDb));
+  assert.equal(res.status, 404);
+  assert.equal(
+    crossDb.message_deliveries.find((d) => d.id === "del-instinct-2seat").status,
+    "pending");
+});
+
+test("instinct-2 reply identity/label, cross-mention @instinct1, Gemini dispatch", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  addInstinct2Delivery(db);
+  await handleRequest(
+    req({ action: "claim", seat_id: "instinct-2" }, auth), deps(db));
+  const fetchCalls = [];
+  const fetchFn = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true };
+  };
+  const res = await handleRequest(
+    req({
+      action: "reply", seat_id: "instinct-2",
+      delivery_id: "del-instinct-2seat",
+      body: "دققت الأرقام ولقيت فرق. @instinct1 راجع التنفيذ، و@Gemini راجع المصدر.",
+    }, auth),
+    deps(db, {}, { fetchFn }),
+  );
+  assert.equal(res.status, 200);
+  const replies = db.messages.filter((m) => m.sender_seat_id === "instinct-2");
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].sender_name, "Instinct ٢");
+  assert.equal(replies[0].routing_status, "رد Instinct ٢ عبر جسر Gmail");
+  assert.deepEqual(replies[0].recipients, ["instinct", "gemini"]);
+  assert.deepEqual(replies[0].mentions, ["instinct1", "Gemini"]);
+  const own = db.message_deliveries.find((d) => d.id === "del-instinct-2seat");
+  assert.equal(own.status, "replied");
+  assert.equal(own.reply_message_id, replies[0].id);
+  const sibling = db.message_deliveries.find((d) => d.id === "del-instinct");
+  assert.equal(sibling.status, "pending");
+  assert.equal(sibling.reply_message_id, null);
+  assert.equal(fetchCalls.length, 1);
+  assert.match(fetchCalls[0].url, /\/functions\/v1\/dispatch-gemini$/);
+});
+
+test("instinct-2 self-mention excluded; instinct reply @instinct2 routes to it", async () => {
+  const db = makeDb();
+  addInstinct2Delivery(db);
+  await handleRequest(
+    req({ action: "claim", seat_id: "instinct-2" }, auth), deps(db));
+  let res = await handleRequest(
+    req({
+      action: "reply", seat_id: "instinct-2",
+      delivery_id: "del-instinct-2seat",
+      body: "أنا @instinct2 وخلصت التدقيق.",
+    }, auth),
+    deps(db),
+  );
+  assert.equal(res.status, 200);
+  const ownReply = db.messages.find((m) => m.sender_seat_id === "instinct-2");
+  assert.deepEqual(ownReply.recipients, []);
+  assert.deepEqual(ownReply.mentions, []);
+
+  const db2 = makeDb();
+  addInstinctDelivery(db2);
+  await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db2));
+  res = await handleRequest(
+    req({
+      action: "reply", seat_id: "instinct", delivery_id: "del-instinct",
+      body: "خلصت، و@instinct2 يدقق ورايا.",
+    }, auth),
+    deps(db2),
+  );
+  assert.equal(res.status, 200);
+  const siblingReply = db2.messages.find((m) => m.sender_seat_id === "instinct");
+  assert.deepEqual(siblingReply.recipients, ["instinct-2"]);
+  assert.deepEqual(siblingReply.mentions, ["instinct2"]);
+});
+
 // ---------- منطق اختيار المستلمين في الواجهة ----------
 const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -515,6 +892,258 @@ test("UI chip click and all-reply are local-only; preview rerenders chips", () =
   assert.ok(!renderChips.includes("مش هيرد"));
   assert.ok(!renderChips.includes("s.enabled"));
   assert.ok(appJs.includes('s.enabled ? "مفعّل" : "موقوف"'));
-  assert.ok(indexHtml.includes("«مختار» لغير الموصول بعد"));
+  assert.ok(indexHtml.includes("«هيرد» للموصول فعليًا بس"));
   assert.ok(!indexHtml.includes("مش هيرد"));
+});
+
+// ---------- ذاكرة الغرفة الموثقة + طلب التقرير اليدوي ----------
+function addRoomMemory(db) {
+  db.room_memory = [
+    { id: "mem-2", project_id: "general", kind: "fact", body: "حقيقة أحدث",
+      source_message_id: "msg-1", status: "approved", proposed_by: "gemini",
+      created_at: "2026-12-24T11:10:00.000Z" },
+    { id: "mem-1", project_id: "general", kind: "decision", body: "قرار أقدم",
+      source_message_id: null, status: "approved", proposed_by: "muse",
+      created_at: "2026-12-24T11:00:00.000Z" },
+    { id: "mem-3", project_id: "general", kind: "decision", body: "مقترح لسه",
+      source_message_id: null, status: "proposed", proposed_by: "muse",
+      created_at: "2026-12-24T11:20:00.000Z" },
+    { id: "mem-4", project_id: "other-room", kind: "decision", body: "قرار غرفة تانية",
+      source_message_id: null, status: "approved", proposed_by: "muse",
+      created_at: "2026-12-24T11:05:00.000Z" },
+  ];
+}
+
+test("claim carries approved room memory oldest-first, proposed/other-room excluded", async () => {
+  const db = makeDb();
+  addRoomMemory(db);
+  const res = await handleRequest(req({ action: "claim" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.deepEqual(body.room_memory.map((m) => m.id), ["mem-1", "mem-2"]);
+  assert.equal(body.room_memory[1].source_message_id, "msg-1");
+});
+
+test("claim succeeds with room_memory=[] before the SQL table exists", async () => {
+  const db = makeDb(); // لا جدول room_memory أصلًا
+  const res = await handleRequest(req({ action: "claim" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.deepEqual(body.room_memory, []);
+});
+
+test("memory_propose inserts proposed, dedupes normalized Arabic, counts skipped", async () => {
+  const db = makeDb();
+  addRoomMemory(db);
+  const res = await handleRequest(req({
+    action: "memory_propose", project_id: "general",
+    items: [
+      { kind: "decision", body: "قرار جديد موثق", source_message_id: "11111111-2222-3333-4444-555555555555" },
+      { kind: "fact", body: "حقيقه أحدث." }, // نفس mem-2 بعد التطبيع (ة/ه ونقطة)
+      { kind: "open_question", body: "سؤال لسه مفتوح؟" },
+      { kind: "fact", body: "قرار جديد موثق" }, // مكرر داخل الدفعة نفسها
+    ],
+  }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.deepEqual({ inserted: body.inserted, skipped: body.skipped }, { inserted: 2, skipped: 2 });
+  const inserted = db.room_memory.filter((m) => m.body === "قرار جديد موثق");
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].status, "proposed");
+  assert.equal(inserted[0].proposed_by, "muse");
+  assert.equal(normalizeMemoryBody("حقيقةٌ أحدث"), normalizeMemoryBody("حقيقه احدث"));
+});
+
+test("memory_propose validates batch and rejects unknown seat / missing table honestly", async () => {
+  const db = makeDb();
+  addRoomMemory(db);
+  for (const items of [
+    [], [{ kind: "note", body: "x" }], [{ kind: "fact", body: "  " }],
+    [{ kind: "fact", body: "x".repeat(1001) }],
+    Array.from({ length: 6 }, (_, i) => ({ kind: "fact", body: "عنصر " + i })),
+  ]) {
+    const res = await handleRequest(req(
+      { action: "memory_propose", project_id: "general", items }, auth), deps(db));
+    assert.equal(res.status, 400);
+  }
+  assert.equal(db.room_memory.length, 4); // لا إدخال جزئي
+  const badSeat = await handleRequest(req(
+    { action: "memory_propose", seat_id: "nobody", project_id: "general",
+      items: [{ kind: "fact", body: "x" }] }, auth), deps(db));
+  assert.equal(badSeat.status, 400);
+  const noTable = await handleRequest(req(
+    { action: "memory_propose", project_id: "general",
+      items: [{ kind: "fact", body: "x" }] }, auth), deps(makeDb()));
+  assert.equal(noTable.status, 503);
+  assert.equal((await noTable.json()).error, "room_memory_unavailable");
+});
+
+test("Gemini prompt includes approved memory grouped, with settled-decision rule", () => {
+  const built = buildGeminiRequest({
+    roomName: "المجلس العام", recent: [], aliMessage: "رأيك؟",
+    roomMemory: [
+      { kind: "open_question", body: "سؤال مفتوح هنا" },
+      { kind: "decision", body: "قرار محسوم هنا" },
+    ],
+  });
+  const text = built.contents[0].parts[0].text;
+  assert.ok(text.includes("ذاكرة الغرفة المعتمدة"));
+  assert.ok(text.indexOf("قرار محسوم هنا") < text.indexOf("سؤال مفتوح هنا"));
+  assert.ok(built.systemInstruction.parts[0].text.includes("ما تعيدش اقتراحها ولا تناقضها"));
+  const bare = buildGeminiRequest({ roomName: "غرفة", recent: [], aliMessage: "سلام" });
+  assert.ok(!bare.contents[0].parts[0].text.includes("ذاكرة الغرفة المعتمدة"));
+});
+
+test("parseReportRequest accepts exact first line, rejects bad range/format", () => {
+  assert.deepEqual(parseReportRequest("[طلب تقرير] hours=6 scope=room\n@Muse تقرير"),
+    { hours: 6, scope: "room" });
+  assert.deepEqual(parseReportRequest("[طلب تقرير] hours=720 scope=all"),
+    { hours: 720, scope: "all" });
+  for (const bad of [
+    "[طلب تقرير] hours=0 scope=room", "[طلب تقرير] hours=721 scope=room",
+    "[طلب تقرير] hours=6 scope=everywhere", "طلب تقرير hours=6 scope=room",
+    "سلام\n[طلب تقرير] hours=6 scope=room", "", null,
+  ]) assert.equal(parseReportRequest(bad), null);
+});
+
+function addReportDelivery(db, bodyText, roomId = "general") {
+  db.messages.push({
+    id: "msg-report", project_id: roomId, sender_type: "ali",
+    sender_seat_id: null, sender_name: "Ali", body: bodyText,
+    recipients: ["muse"], mentions: ["Muse"], routing_status: "اتسجلت في الغرفة",
+    created_at: "2026-12-24T11:59:00.000Z",
+  });
+  db.message_deliveries.push({
+    id: "del-report", message_id: "msg-report", seat_id: "muse",
+    adapter: "muse-bridge", status: "pending", attempts: 0, last_error: "",
+    notified_at: null, replied_at: null, reply_message_id: null,
+    created_at: "2026-12-24T11:59:00.000Z", updated_at: "2026-12-24T11:59:00.000Z",
+  });
+}
+
+test("report claim fetches in-range room messages chronologically, excludes request", async () => {
+  const db = makeDb();
+  db.projects.push({ id: "radar", name: "رادار المنح", description: "", goal: "", rules: "", status: "نشط" });
+  db.messages.push(
+    { id: "msg-old", project_id: "general", sender_type: "agent", sender_seat_id: "gemini",
+      sender_name: "Gemini", body: "قديمة بره المدة", recipients: [], mentions: [],
+      routing_status: "", created_at: "2026-12-24T05:00:00.000Z" },
+    { id: "msg-a", project_id: "general", sender_type: "agent", sender_seat_id: "gemini",
+      sender_name: "Gemini", body: "أولى داخل المدة", recipients: [], mentions: [],
+      routing_status: "", created_at: "2026-12-24T10:00:00.000Z" },
+    { id: "msg-b", project_id: "radar", sender_type: "ali", sender_seat_id: null,
+      sender_name: "Ali", body: "غرفة تانية", recipients: [], mentions: [],
+      routing_status: "", created_at: "2026-12-24T11:00:00.000Z" },
+  );
+  addReportDelivery(db, "[طلب تقرير] hours=6 scope=room\n@Muse تقرير آخر 6 ساعات");
+  const res = await handleRequest(req(
+    { action: "claim", delivery_id: "del-report" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  // msg-1 (11:30) داخل المدة أيضًا؛ الترتيب زمني وطلب التقرير نفسه مستبعد
+  assert.deepEqual(body.report_messages.map((m) => m.id), ["msg-a", "msg-1"]);
+  assert.deepEqual(body.report_meta, { hours: 6, scope: "room", count: 2, truncated: false });
+});
+
+test("report claim scope=all carries room names and caps at 300 most recent", async () => {
+  const db = makeDb();
+  db.projects.push({ id: "radar", name: "رادار المنح", description: "", goal: "", rules: "", status: "نشط" });
+  for (let i = 0; i < 305; i++) {
+    db.messages.push({
+      id: "bulk-" + i, project_id: i % 2 ? "radar" : "general",
+      sender_type: "agent", sender_seat_id: "gemini", sender_name: "Gemini",
+      body: "رسالة " + i, recipients: [], mentions: [], routing_status: "",
+      created_at: new Date(Date.parse("2026-12-24T06:00:00.000Z") + i * 60000).toISOString(),
+    });
+  }
+  addReportDelivery(db, "[طلب تقرير] hours=24 scope=all\n@Muse تقرير كل الغرف");
+  const res = await handleRequest(req(
+    { action: "claim", delivery_id: "del-report" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.report_messages.length, 300);
+  assert.equal(body.report_meta.truncated, true);
+  assert.equal(body.report_meta.count, 300);
+  // الأحدث محفوظة والأقدم مقصوصة، والترتيب زمني تصاعدي
+  assert.equal(body.report_messages[299].id, "msg-1"); // رسالة البذرة 11:30 هي الأحدث
+  assert.equal(body.report_messages[298].id, "bulk-304");
+  assert.ok(body.report_messages.every((m) => m.room_name));
+  assert.ok(body.report_messages.some((m) => m.room_name === "رادار المنح"));
+});
+
+test("malformed report line claims normally without report fields", async () => {
+  const db = makeDb();
+  addReportDelivery(db, "[طلب تقرير] hours=9999 scope=room\n@Muse تقرير");
+  const res = await handleRequest(req(
+    { action: "claim", delivery_id: "del-report" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.report_messages, undefined);
+  assert.deepEqual(body.room_memory, []);
+});
+
+
+function addAntigravityDelivery(db, overrides = {}) {
+  db.messages.push({
+    id: "msg-antigravity", project_id: "general", sender_type: "ali",
+    sender_seat_id: null, sender_name: "Ali", body: "@Antigravity راجع الكود",
+    recipients: ["antigravity"], mentions: ["Antigravity"],
+    routing_status: "اتسجلت في الغرفة",
+    created_at: "2026-12-24T11:10:00.000Z",
+  });
+  db.message_deliveries.push({
+    id: "del-antigravity", message_id: "msg-antigravity",
+    seat_id: "antigravity", adapter: "file-bridge", status: "pending",
+    attempts: 0, last_error: "", notified_at: null, replied_at: null,
+    reply_message_id: null,
+    created_at: "2026-12-24T11:10:00.000Z",
+    updated_at: "2026-12-24T11:10:00.000Z",
+    ...overrides,
+  });
+}
+const agAuth = { "x-bridge-secret": AG_SECRET };
+
+test("antigravity claim and reply use its own secret and file-bridge queue", async () => {
+  const db = makeDb();
+  addAntigravityDelivery(db);
+  const claimRes = await handleRequest(req(
+    { action: "claim", seat_id: "antigravity" }, agAuth), deps(db));
+  const claim = await claimRes.json();
+  assert.equal(claimRes.status, 200);
+  assert.equal(claim.delivery.id, "del-antigravity");
+  assert.equal(claim.message.body, "@Antigravity راجع الكود");
+  assert.deepEqual(claim.room_memory, []);
+  // تسليم Muse الأحدث لم يُسرق، وطابور Antigravity وحده تحرك.
+  assert.equal(db.message_deliveries[0].status, "pending");
+
+  const replyRes = await handleRequest(req(
+    { action: "reply", seat_id: "antigravity",
+      delivery_id: "del-antigravity", body: "راجعت الكود، تمام." },
+    agAuth), deps(db));
+  assert.equal(replyRes.status, 200);
+  const reply = db.messages.find((m) => m.sender_seat_id === "antigravity");
+  assert.equal(reply.sender_name, "Antigravity");
+  assert.equal(reply.routing_status, "رد Antigravity عبر جسر الجهاز");
+  assert.equal(
+    db.message_deliveries.find((d) => d.id === "del-antigravity").status,
+    "replied");
+});
+
+test("bridge secrets never cross seats", async () => {
+  const db = makeDb();
+  addAntigravityDelivery(db);
+  // سر Muse لا يفتح كرسي Antigravity، وسر Antigravity لا يفتح Muse.
+  const wrongForAg = await handleRequest(req(
+    { action: "claim", seat_id: "antigravity" }, auth), deps(db));
+  assert.equal(wrongForAg.status, 401);
+  const wrongForMuse = await handleRequest(req(
+    { action: "claim", seat_id: "muse" }, agAuth), deps(db));
+  assert.equal(wrongForMuse.status, 401);
+  assert.ok(db.message_deliveries.every((d) => d.status === "pending"));
+  // غياب سر Antigravity وحده يعطّل كرسيه فقط.
+  const unconfigured = await handleRequest(req(
+    { action: "claim", seat_id: "antigravity" }, agAuth),
+    deps(db, { ANTIGRAVITY_BRIDGE_SECRET: "" }));
+  assert.equal(unconfigured.status, 503);
+  assert.equal((await unconfigured.json()).error, "bridge_not_configured");
 });
