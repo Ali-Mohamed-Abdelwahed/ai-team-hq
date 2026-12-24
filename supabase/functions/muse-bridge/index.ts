@@ -397,10 +397,35 @@ async function finalizeReply(admin: any, delivery: any, replyMessageId: string) 
   return data && data.length ? data[0] : null;
 }
 
+const SEAT_HANDLES: Record<string, string> = {
+  muse: "Muse", gemini: "Gemini", chatgpt: "ChatGPT", claude: "Claude",
+  instinct1: "instinct1", instinct2: "instinct2", antigravity: "Antigravity",
+};
+const HANDLE_TO_SEAT: Record<string, string> = {
+  Muse: "muse", Gemini: "gemini", ChatGPT: "chatgpt", Claude: "claude",
+  instinct1: "instinct", instinct2: "instinct-2", Antigravity: "antigravity",
+};
+export function parseAgentMentions(body: string, selfSeatId: string) {
+  const recipients: string[] = [];
+  const mentions: string[] = [];
+  const re = /@(Muse|Gemini|ChatGPT|Claude|instinct1|instinct2|Antigravity)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(body || "")) !== null) {
+    const handle = SEAT_HANDLES[match[1].toLowerCase()] || match[1];
+    const seatId = HANDLE_TO_SEAT[handle];
+    if (!seatId || seatId === selfSeatId || recipients.includes(seatId)) continue;
+    recipients.push(seatId);
+    mentions.push(handle);
+  }
+  return { recipients, mentions };
+}
+
 async function handleReply(
   admin: any,
   body: any,
   secrets: string[],
+  env: any = {},
+  fetchFn: any = null,
 ): Promise<Response> {
   const deliveryId = String(body?.delivery_id || "").trim();
   const replyBody = typeof body?.body === "string" ? body.body.trim() : "";
@@ -480,9 +505,11 @@ async function handleReply(
       sender_seat_id: SEAT_ID,
       sender_name: "Muse",
       body: replyBody,
-      recipients: [],
-      mentions: [],
+      recipients: parseAgentMentions(replyBody, SEAT_ID).recipients,
+      mentions: parseAgentMentions(replyBody, SEAT_ID).mentions,
       routing_status: "رد Muse عبر الجسر",
+      agent_session_id: delivery.agent_session_id || null,
+      agent_exchange: (delivery.exchange_no || 0) + 1,
     })
     .select().single();
   if (replyError) {
@@ -499,6 +526,24 @@ async function handleReply(
   try {
     const finalized = await finalizeReply(admin, delivery, reply.id);
     if (finalized) {
+      // منشن Muse لـGemini يصحّيه من الخادم مباشرة، لا انتظار لمتصفح Ali.
+      const parsed = parseAgentMentions(replyBody, SEAT_ID);
+      if (parsed.recipients.includes("gemini") && env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+        try {
+          const doFetch = fetchFn || fetch;
+          await doFetch(env.SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/dispatch-gemini", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+              apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+            },
+            body: JSON.stringify({ message_id: reply.id }),
+          });
+        } catch (err) {
+          // التسليم pending باقٍ في الطابور ويُسترد، فلا ندّعي تنبيهًا لم يحدث.
+        }
+      }
       return jsonResponse({
         ok: true,
         delivery_id: delivery.id,
@@ -687,7 +732,7 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
   try {
     const admin = await createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
     if (action === "claim") return await handleClaim(admin, body, deps, secrets);
-    if (action === "reply") return await handleReply(admin, body, secrets);
+    if (action === "reply") return await handleReply(admin, body, secrets, env, deps.fetchFn || null);
     return await handleFail(admin, body, secrets);
   } catch (err) {
     return jsonResponse({
