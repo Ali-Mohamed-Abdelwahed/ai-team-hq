@@ -58,19 +58,37 @@ export function extractGeminiText(payload: any): string {
   return parts.map((p: any) => p?.text || "").join("").trim();
 }
 
+const MEMORY_KIND_LABELS: Record<string, string> = {
+  decision: "قرار معتمد",
+  fact: "حقيقة معتمدة",
+  open_question: "سؤال مفتوح",
+};
+
 export function buildGeminiRequest(input: {
   roomName: string;
   roomDescription?: string;
   roomGoal?: string;
   roomRules?: string;
   recent: { senderName: string; body: string }[];
+  // ذاكرة الغرفة المعتمدة من Ali وحده (قرار/حقيقة/سؤال مفتوح).
+  // المقترح غير المعتمد لا يصل هنا أصلًا.
+  roomMemory?: { kind: string; body: string }[];
   aliMessage: string;
 }) {
+  const memory = (input.roomMemory || []).filter((m) => m && m.body);
+  const memoryBlock = memory.length
+    ? "ذاكرة الغرفة المعتمدة (اعتمدها Ali، وهي محسومة):\n" +
+      ["decision", "fact", "open_question"]
+        .flatMap((kind) => memory.filter((m) => m.kind === kind))
+        .map((m) => `- [${MEMORY_KIND_LABELS[m.kind] || m.kind}] ${String(m.body).slice(0, 500)}`)
+        .join("\n")
+    : "";
   const context = [
     `الغرفة: ${input.roomName}`,
     input.roomDescription ? `وصف الغرفة: ${input.roomDescription}` : "",
     input.roomGoal ? `هدف الغرفة: ${input.roomGoal}` : "",
     input.roomRules ? `قواعد الغرفة: ${input.roomRules}` : "",
+    memoryBlock,
     input.recent.length
       ? "آخر رسائل الغرفة:\n" +
         input.recent.map((m) => `- ${m.senderName}: ${m.body.slice(0, 500)}`).join("\n")
@@ -88,7 +106,8 @@ export function buildGeminiRequest(input: {
           "أي نشر أو إرسال أو تنفيذ خارجي يحتاج اعتماد Ali، فلا تدّعِ أنك نفذت شيئًا خارج هذه الرسالة، ولا تطلب أسرارًا أو مفاتيح، " +
           "وإن نقصتك معلومة لازمة اسأل عنها صراحة بدل تخمينها. " +
           "لو الرسالة من عضو زميل ولسه الكلام مكمل، اذكره بمنشنه في آخر ردك زي @Muse عشان يوصله تنبيه ويرد، ولو خلصت كلامك ما تمنشنش حد. " +
-          "ولو Ali منشن أكتر من عضو في رسالة واحدة، ما تمنشنش عضو تاني إلا لو طلب صراحة إنكم تتكلموا مع بعض.",
+          "ولو Ali منشن أكتر من عضو في رسالة واحدة، ما تمنشنش عضو تاني إلا لو طلب صراحة إنكم تتكلموا مع بعض. " +
+          "إن ظهرت في السياق «ذاكرة الغرفة المعتمدة» فهي قرارات وحقائق محسومة اعتمدها Ali: ابنِ عليها وما تعيدش اقتراحها ولا تناقضها، ولو شايف سببًا قويًا لتغيير قرار منها قول ده صراحة كاعتراض معلَّم لا كأن القرار مش موجود. والأسئلة المفتوحة فيها لسه غير محسومة، فاتعامل معاها كأسئلة لا كحقائق.",
       }],
     },
     contents: [{
@@ -248,6 +267,25 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         .filter((r: any) => r.id !== mid)
         .reverse()
         .map((r: any) => ({ senderName: r.sender_name, body: r.body }));
+      // ذاكرة الغرفة المعتمدة: أحدث ٣٠ عنصرًا، الأقدم فالأحدث.
+      // قبل تشغيل room-memory.sql قد يغيب الجدول؛ عندها ذاكرة فارغة
+      // والرد يمشي عاديًا، فالنشر يسبق SQL بأمان.
+      let roomMemory: { kind: string; body: string }[] = [];
+      try {
+        const { data: memoryRows, error: memoryError } = await admin
+          .from("room_memory")
+          .select("kind,body,created_at")
+          .eq("project_id", message.project_id)
+          .eq("status", "approved")
+          .order("created_at", { ascending: false })
+          .limit(30);
+        if (!memoryError && Array.isArray(memoryRows)) {
+          roomMemory = memoryRows.slice().reverse()
+            .map((r: any) => ({ kind: r.kind, body: r.body }));
+        }
+      } catch {
+        roomMemory = [];
+      }
 
       // النماذج تتقاعد للمستخدمين الجدد دون إنذار في الكود (ثبت حيًا
       // 2026-12-24: gemini-2.5-flash رجع 404). جرّب الأحدث المجاني ثم
@@ -265,6 +303,7 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         roomGoal: room?.goal || "",
         roomRules: room?.rules || "",
         recent,
+        roomMemory,
         aliMessage: message.body,
       }));
       let payload: any = {};
