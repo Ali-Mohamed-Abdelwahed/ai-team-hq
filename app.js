@@ -40,7 +40,12 @@
   }
   function initial(name) {
     var clean = String(name || "?").trim();
-    return clean.charAt(0).toUpperCase();
+    var digit = clean.match(/[0-9٠-٩]$/);
+    // Instinct ١ وInstinct ٢ يظهران I١ وI٢ بدل حرف I واحد ملتبس.
+    return clean.charAt(0).toUpperCase() + (digit ? digit[0] : "");
+  }
+  function seatLabel(seat) {
+    return seat ? seat.name + (seat.handle ? " (@" + seat.handle + ")" : "") : "";
   }
   function methodLabel(seat) { return METHODS[seat.method] || seat.method || ""; }
 
@@ -397,10 +402,14 @@
       notices.push("حزمة ملف جاهزة لـ " + groups.files.join(" و") +
         ": تُسلَّم عبر جسر ملفات Tailscale على كمبيوتر Ali بعد تفعيله، ونتيجته ترجع هنا. لم تُرسل بعد.");
     }
-    if (groups.email.length) {
-      notices.push("ستُرسل بالإيميل إلى " + groups.email.join(" و") +
-        " بعد تفعيل البريد الخلفي، ورده هيظهر هنا تلقائيًا أول ما يوصل. لم تُرسل بعد في النسخة المحلية.");
-    }
+    // أعضاء البريد لا يُجمعون في إشعار واحد: لكل حساب، خصوصًا حسابي
+    // Instinct، رسالة توجيه مستقلة باسمه ومنشنه حتى لا تختلط الهويات.
+    recipients.filter(function (seat) {
+      return seat.method === "email" && seat.connection !== "connected";
+    }).forEach(function (seat) {
+      notices.push("ستُرسل بالإيميل إلى " + seatLabel(seat) +
+        " وحده بعد تفعيل بريد حسابه، ورده هيظهر هنا باسمه أول ما يوصل. لم تُرسل بعد في النسخة المحلية.");
+    });
     if (groups.browser.length) {
       notices.push("حزمة جاهزة للتسليم إلى " + groups.browser.join(" و") +
         " عبر المتصفح بواسطة Muse، والرد يرجع هنا بعد وصوله. لم تُرسل بعد في النسخة المحلية.");
@@ -415,7 +424,8 @@
   function buildPacket(room, seat, title, body, criteria) {
     return [
       "حزمة من مقر فريق AI — غرفة «" + (room ? room.name : "المجلس العام") + "»",
-      "إلى: " + seat.name + " (" + seat.role + ")",
+      "إلى: " + seatLabel(seat) + " (" + seat.role + ")",
+      "هوية المستلم: هذا الحساب بعينه، لا أي حساب آخر بنفس الخدمة. ابدأ ردك بتعريف نفسك بهذا الاسم والمنشن حتى يُسجَّل الرد لصاحبه الصحيح.",
       "من: Muse، الرئيس والمنسق، نيابة عن Ali صاحب المقر",
       "",
       "سياق المشروع:",
@@ -456,7 +466,7 @@
   function seatOptions(selected, includeEmpty) {
     var html = includeEmpty ? '<option value="">— بلا إسناد —</option>' : "";
     return html + state.seats.map(function (s) {
-      return '<option value="' + esc(s.id) + '"' + (s.id === selected ? " selected" : "") + ">" + esc(s.name) + "</option>";
+      return '<option value="' + esc(s.id) + '"' + (s.id === selected ? " selected" : "") + ">" + esc(seatLabel(s)) + "</option>";
     }).join("");
   }
   function roomOptions(selected, includeAll) {
@@ -531,7 +541,7 @@
       var room = roomById(r.roomId);
       var decided = r.status === "معتمد" || r.status === "مرفوض";
       return '<article class="response" data-response="' + esc(r.id) + '">' +
-        '<div class="response-head"><b>' + esc(seat ? seat.name : r.seatId) + " ← " +
+        '<div class="response-head"><b>' + esc(seat ? seatLabel(seat) : r.seatId) + " ← " +
         esc(task ? task.title : "مهمة محذوفة") + "</b>" +
         "<span>" + (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") + respChip(r.status) + "</span></div>" +
         '<p class="meta">وصل في ' + esc(fmtDate(r.createdAt)) +
@@ -813,6 +823,7 @@
     $("agentSaveBtn").textContent = seat ? "حفظ التعديل" : "إضافة العضو";
     $("agentId").value = seat ? seat.id : "";
     $("agentName").value = seat ? seat.name : "";
+    $("agentHandle").value = seat ? (seat.handle || "") : "";
     $("agentRole").value = seat ? seat.role : "";
     $("agentDepartment").value = seat ? (seat.department || "") : "";
     $("agentMethod").value = seat ? seat.method : "browser";
@@ -838,9 +849,26 @@
     var id = $("agentId").value;
     var name = $("agentName").value.trim();
     if (!name) return;
+    var handle = $("agentHandle").value.trim().replace(/^@+/, "").replace(/\s+/g, "");
+    if (!handle) handle = name.replace(/\s+/g, "");
+    if (!/^[^\s@،,.!?؟:;()[\]{}"']+$/.test(handle)) {
+      $("agentHandle").setCustomValidity("المنشن كلمة واحدة بلا مسافات أو @، مثل instinct1");
+      $("agentHandle").reportValidity();
+      return;
+    }
+    $("agentHandle").setCustomValidity("");
+    var duplicate = state.seats.filter(function (s) {
+      return s.id !== id && String(s.handle || "").toLowerCase() === handle.toLowerCase();
+    })[0];
+    if (duplicate) {
+      $("agentHandle").setCustomValidity("المنشن @" + handle + " مستخدم بالفعل عند " + duplicate.name + ". اختر منشنًا مختلفًا حتى لا تختلط الردود.");
+      $("agentHandle").reportValidity();
+      return;
+    }
     var method = $("agentMethod").value;
     var data = {
       name: name,
+      handle: handle,
       role: $("agentRole").value.trim() || "عضو في فريق AI",
       department: $("agentDepartment").value.trim(),
       method: method,
@@ -869,7 +897,7 @@
         return systemMessage("general",
           "انضم عضو جديد للفريق: " + name + " (" + data.role + ") بطريقة توصيل «" +
           (METHODS[method] || method) + "» وحالة «" + conn.label +
-          "». تقدر تعمل له منشن @" + name.replace(/\s+/g, "") + " من دلوقتي، ورده يوصل بعد تفعيل توصيله.",
+          "». تقدر تعمل له منشن @" + handle + " من دلوقتي، ورده يوصل بعد تفعيل توصيله.",
           "عضو جديد");
       }).then(function () {
         return store.logActivity("Ali", "إضافة عضو", "أضاف " + name + " بطريقة " + (METHODS[method] || method) + " بانتظار التفعيل.", "general");

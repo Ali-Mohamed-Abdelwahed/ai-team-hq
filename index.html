@@ -128,7 +128,7 @@
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
-        <p class="composer-hint">الردود تصل عبر طريقة توصيل كل عضو: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وInstinct عبر المتصفح/البريد بواسطة Muse. ليست شاتًا لحظيًا موحدًا بعد، ورسائل النظام تقول حالة كل رسالة بصدق.</p>
+        <p class="composer-hint">الردود تصل عبر طريقة توصيل كل عضو: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وحسابا Instinct كلٌّ على حدة عبر المتصفح/البريد بواسطة Muse. ليست شاتًا لحظيًا موحدًا بعد، ورسائل النظام تقول حالة كل رسالة بصدق.</p>
         <div class="packet-box" id="messagePacketBox" hidden>
           <label>حزمة التسليم الجاهزة
             <textarea id="messagePacketText" rows="10" readonly></textarea>
@@ -282,6 +282,10 @@
     <input type="hidden" name="id" id="agentId">
     <label>اسم العضو
       <input name="name" id="agentName" required maxlength="40" placeholder="مثال: Perplexity">
+    </label>
+    <label>المنشن الثابت للحساب
+      <input name="handle" id="agentHandle" maxlength="40" dir="ltr" placeholder="instinct1">
+      <span class="hint">كلمة واحدة بلا @ أو مسافات، مثل instinct1 وinstinct2. لا يتغير بتعديل الاسم، ولكل حساب منشن مختلف حتى لا تختلط الردود.</span>
     </label>
     <label>الدور / التخصص
       <input name="role" id="agentRole" maxlength="160" placeholder="مثال: بحث بمصادر وروابط">

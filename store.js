@@ -71,13 +71,24 @@
           note: "يراجع ما ينفذه غيره بعين ناقدة قبل اعتماد Ali."
         },
         {
-          id: "instinct", name: "Instinct", handle: "Instinct",
-          role: "عضو إضافي لمهام بحث وتنفيذ جانبية",
-          department: "تنفيذ جانبي",
+          // يبقى المعرّف القديم "instinct" للحساب الأول حتى لا تنكسر
+          // روابط الرسائل والمهام والردود إن كانت البذرة زُرعت فعلًا.
+          id: "instinct", name: "Instinct ١", handle: "instinct1",
+          role: "مهام خارجية وبحث وتنفيذ عبر الإيميل",
+          department: "تنفيذ خارجي — حساب ١",
           connection: "browser", method: "email",
           connectionLabel: "بريد/متصفح — بانتظار التفعيل",
           contact: "", color: "#ec4899", enabled: true,
-          note: "تنبيه: صلاحياته واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة ومراجعة."
+          note: "حساب Instinct الأول، مستقل تمامًا عن الحساب الثاني. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به."
+        },
+        {
+          id: "instinct-2", name: "Instinct ٢", handle: "instinct2",
+          role: "متابعة ومراجعة ومهام موازية",
+          department: "متابعة ومراجعة — حساب ٢",
+          connection: "browser", method: "email",
+          connectionLabel: "بريد/متصفح — بانتظار التفعيل",
+          contact: "", color: "#f472b6", enabled: true,
+          note: "حساب Instinct الثاني، مستقل تمامًا عن الحساب الأول في البريد والردود والصلاحيات. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به."
         },
         {
           id: "antigravity", name: "Antigravity", handle: "Antigravity",
@@ -255,7 +266,58 @@
     return prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
   }
   function handleOf(name) {
-    return String(name || "").trim().replace(/\s+/g, "");
+    return String(name || "").trim().replace(/^@+/, "").replace(/\s+/g, "");
+  }
+
+  // ترقية آمنة لبيانات محلية زُرعت بعضو Instinct واحد: الحساب القديم يصبح
+  // «Instinct ١» بنفس المعرّف حتى لا تنكسر روابطه، مع الحفاظ على بريده
+  // وحالة تفعيله وأي اسم/لون عدّله Ali، ثم يُضاف «Instinct ٢» إن غاب.
+  function migrateInstinctSeats(db) {
+    if (!db || !Array.isArray(db.seats)) return db;
+    var defaults = seed().seats;
+    var firstDefault = defaults.filter(function (s) { return s.id === "instinct"; })[0];
+    var secondDefault = defaults.filter(function (s) { return s.id === "instinct-2"; })[0];
+    var first = db.seats.filter(function (s) { return s.id === "instinct"; })[0];
+    var second = db.seats.filter(function (s) { return s.id === "instinct-2"; })[0];
+    var changed = false;
+
+    if (!first && firstDefault) {
+      first = Object.assign({}, firstDefault);
+      var antiIndex = db.seats.map(function (s) { return s.id; }).indexOf("antigravity");
+      if (antiIndex === -1) db.seats.push(first);
+      else db.seats.splice(antiIndex, 0, first);
+      changed = true;
+    } else if (first && firstDefault) {
+      // لا نطمس تخصيص Ali: نحدّث فقط القيم الافتراضية القديمة أو الناقصة.
+      if (!first.name || first.name === "Instinct") { first.name = firstDefault.name; changed = true; }
+      if (!first.handle || String(first.handle).toLowerCase() === "instinct") {
+        first.handle = firstDefault.handle; changed = true;
+      }
+      if (!first.role || first.role === "عضو إضافي لمهام بحث وتنفيذ جانبية") {
+        first.role = firstDefault.role; changed = true;
+      }
+      if (!first.department || first.department === "تنفيذ جانبي") {
+        first.department = firstDefault.department; changed = true;
+      }
+      if (!first.connectionLabel) { first.connectionLabel = firstDefault.connectionLabel; changed = true; }
+      if (!first.method) { first.method = firstDefault.method; changed = true; }
+      if (!first.color) { first.color = firstDefault.color; changed = true; }
+      if (!first.note || first.note.indexOf("تنبيه: صلاحياته واسعة") === 0) {
+        first.note = firstDefault.note; changed = true;
+      }
+      if (typeof first.contact !== "string") { first.contact = ""; changed = true; }
+      if (typeof first.enabled !== "boolean") { first.enabled = true; changed = true; }
+    }
+
+    if (!second && secondDefault) {
+      second = Object.assign({}, secondDefault);
+      var firstIndex = db.seats.map(function (s) { return s.id; }).indexOf("instinct");
+      if (firstIndex === -1) db.seats.push(second);
+      else db.seats.splice(firstIndex + 1, 0, second);
+      changed = true;
+    }
+    db.__instinctMigrationChanged = changed;
+    return db;
   }
 
   // ---------- LocalStore: localStorage ----------
@@ -295,10 +357,21 @@
       var raw = localStorage.getItem(LS_KEY);
       if (raw) {
         var db = JSON.parse(raw);
-        if (db && db.seats && db.projects && db.messages) return db;
+        if (db && db.seats && db.projects && db.messages) {
+          migrateInstinctSeats(db);
+          if (db.__instinctMigrationChanged) {
+            delete db.__instinctMigrationChanged;
+            localStorage.setItem(LS_KEY, JSON.stringify(db));
+          } else {
+            delete db.__instinctMigrationChanged;
+          }
+          return db;
+        }
       }
       var oldRaw = localStorage.getItem(LS_KEY_V1);
       var fresh = oldRaw ? migrateV1(JSON.parse(oldRaw)) : seed();
+      migrateInstinctSeats(fresh);
+      delete fresh.__instinctMigrationChanged;
       localStorage.setItem(LS_KEY, JSON.stringify(fresh));
       return fresh;
     } catch (e) {
@@ -316,7 +389,7 @@
     createSeat: function (seat) {
       var db = loadLocal();
       seat.id = uid("agent");
-      seat.handle = handleOf(seat.name);
+      seat.handle = handleOf(seat.handle || seat.name);
       db.seats.push(seat);
       saveLocal(db);
       return Promise.resolve(seat);
@@ -325,8 +398,11 @@
       var db = loadLocal();
       var s = db.seats.filter(function (x) { return x.id === id; })[0];
       if (s) {
+        var previousHandle = s.handle;
         Object.assign(s, patch);
-        if (patch.name) s.handle = handleOf(patch.name);
+        // المنشن هوية ثابتة للحساب: لا يتغير بتعديل الاسم، ولا يتغير
+        // إلا إذا عدّله Ali صراحة من خانة المنشن.
+        s.handle = patch.handle ? handleOf(patch.handle) : previousHandle;
         saveLocal(db);
       }
       return Promise.resolve(s || null);
@@ -441,7 +517,7 @@
     }
     function seatToRow(s) {
       return {
-        name: s.name, handle: handleOf(s.name), role: s.role,
+        name: s.name, handle: handleOf(s.handle || s.name), role: s.role,
         department: s.department || "", connection_status: s.connection,
         connection_label: s.connectionLabel, method: s.method,
         contact: s.contact || "", color: s.color, enabled: s.enabled !== false,
@@ -505,7 +581,8 @@
       },
       updateSeat: function (id, patch) {
         var row = {};
-        if (patch.name) { row.name = patch.name; row.handle = handleOf(patch.name); }
+        if (patch.name) row.name = patch.name;
+        if (patch.handle) row.handle = handleOf(patch.handle);
         if (patch.role) row.role = patch.role;
         if ("department" in patch) row.department = patch.department || "";
         if (patch.method) row.method = patch.method;
