@@ -92,6 +92,27 @@ async function defaultCreateClient(url: string, key: string) {
   return mod.createClient(url, key, { auth: { persistSession: false } });
 }
 
+function keyFromDictEnv(dictName: string, legacyName: string): string {
+  // المشاريع الجديدة: SUPABASE_SECRET_KEYS / SUPABASE_PUBLISHABLE_KEYS
+  // قواميس JSON، والمفاتيح القديمة المفردة مهملة وقد تُرفض.
+  const dictRaw = denoEnv?.get(dictName) || "";
+  if (dictRaw.trim()) {
+    try {
+      const dict = JSON.parse(dictRaw);
+      if (dict && typeof dict === "object") {
+        const preferred = dict.default || dict.service_role || dict.secret || dict.anon || dict.publishable;
+        if (typeof preferred === "string" && preferred) return preferred;
+        for (const value of Object.values(dict)) {
+          if (typeof value === "string" && value) return value;
+        }
+      }
+    } catch {
+      // قاموس غير صالح: جرّب المفتاح القديم بدل إسقاط الدالة.
+    }
+  }
+  return denoEnv?.get(legacyName) || "";
+}
+
 export async function handleRequest(req: Request, deps: any = {}): Promise<Response> {
   if (req.method === "OPTIONS") return jsonResponse({ ok: true });
   if (req.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405);
@@ -100,8 +121,8 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
     GEMINI_API_KEY: denoEnv?.get("GEMINI_API_KEY") || "",
     GEMINI_MODEL: denoEnv?.get("GEMINI_MODEL") || "",
     SUPABASE_URL: denoEnv?.get("SUPABASE_URL") || "",
-    SUPABASE_SERVICE_ROLE_KEY: denoEnv?.get("SUPABASE_SERVICE_ROLE_KEY") || "",
-    SUPABASE_ANON_KEY: denoEnv?.get("SUPABASE_ANON_KEY") || "",
+    SUPABASE_SERVICE_ROLE_KEY: keyFromDictEnv("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY"),
+    SUPABASE_ANON_KEY: keyFromDictEnv("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY"),
   };
   const fetchFn = deps.fetchFn || fetch;
   const createClient = deps.createClient || defaultCreateClient;
