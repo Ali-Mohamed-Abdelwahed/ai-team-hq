@@ -1976,7 +1976,41 @@
     if (typeof discussionDialog.close === "function") discussionDialog.close();
     else discussionDialog.removeAttribute("open");
   }
-  $("addDiscussionBtn").addEventListener("click", openDiscussionDialog);
+  $("addDiscussionBtn").addEventListener("click", function (e) {
+    e.preventDefault(); e.stopPropagation(); openDiscussionDialog();
+  });
+
+  // ---------- اختصارات لوحة المفاتيح والدرج ----------
+  function closeSupportDrawer() {
+    state.tab = null;
+    document.querySelectorAll(".support-tabs [data-tab]").forEach(function (b) {
+      b.setAttribute("aria-selected", "false");
+    });
+    ["team", "tasks", "responses", "log"].forEach(function (name) {
+      $("tab-" + name).hidden = true;
+    });
+  }
+  $("shortcutsBtn").addEventListener("click", function () {
+    var dlg = $("shortcutsDialog");
+    if (dlg && typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
+  });
+  $("shortcutsCloseBtn").addEventListener("click", function () {
+    var dlg = $("shortcutsDialog");
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+      e.preventDefault(); $("shortcutsBtn").click();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+      e.preventDefault(); $("composerText").focus();
+    } else if (e.altKey && /^[1-9]$/.test(e.key)) {
+      var btns = document.querySelectorAll("#roomsList [data-room]");
+      var target = btns[Number(e.key) - 1];
+      if (target) { e.preventDefault(); target.click(); }
+    } else if (e.key === "Escape" && state.tab) {
+      closeSupportDrawer();
+    }
+  });
   $("discCancelBtn").addEventListener("click", closeDiscussionDialog);
   $("discussionForm").addEventListener("submit", function (e) {
     e.preventDefault();
@@ -2210,7 +2244,7 @@
       ["team", "tasks", "responses", "log"].forEach(function (name) {
         $("tab-" + name).hidden = !(opening && name === tab);
       });
-      if (opening) $("tab-" + tab).scrollIntoView({ behavior: "smooth", block: "start" });
+      // الدرج ثابت فوق الشات، فلا تمرير للصفحة عند فتحه.
     });
   });
 
