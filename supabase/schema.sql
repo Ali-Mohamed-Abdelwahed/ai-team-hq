@@ -595,3 +595,11 @@ begin
   end if;
 end;
 $$;
+
+-- دوال Edge (جسر Muse وGemini) تعمل بمفتاح الخادم service_role،
+-- وتجاوز RLS لا يغني عن صلاحيات الجدول نفسها. من دون هذه المنح
+-- يرجع PostgREST خطأ 42501 permission denied (ثبت حيًا 2026-12-24).
+grant select, insert, update, delete on public.message_deliveries to service_role;
+grant select, insert, update, delete on public.messages to service_role;
+grant select on public.projects to service_role;
+grant select, insert, update, delete on public.seats to service_role;
