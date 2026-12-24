@@ -27,6 +27,16 @@
   // بينهما جعل Muse يظهر «مش هيرد» وهو متصل والمنشن وصله فعلًا.
   var selectedSeatIds = null;
   var knownSeatIds = {};
+  // بحث Ctrl+K: جسم رسائل أحدث 2000 رسالة من كل الغرف يُجلب عند أول
+  // فتح عبر نفس جلسة Supabase وRLS (store.listSearchMessages)،
+  // ويُخزن مؤقتًا دقيقة واحدة. التطبيع والمطابقة في search.js.
+  var SEARCH_LIMIT = 2000;
+  var searchCorpus = null;
+  var searchLoadedAt = 0;
+  var searchLoadPromise = null;
+  var searchDebounce = null;
+  var searchHighlightId = "";
+  var searchHighlightTimer = null;
   var TASK_STATUSES = window.HQ_TASK_STATUSES;
   var METHODS = window.HQ_METHODS || {};
   var state = {
@@ -1245,7 +1255,9 @@
         var s = seatById(id);
         return s ? s.name : id;
       });
-      return '<article class="' + cls + '"' + style + ">" +
+      return '<article class="' + cls +
+        (m.id === searchHighlightId ? " is-search-hit" : "") +
+        '" data-message-id="' + esc(m.id) + '"' + style + ">" +
         '<div class="msg-name"><span style="color:' + esc(color) + '">' + esc(m.senderName) + "</span>" +
         (recipients.length ? '<span class="hint">إلى: ' + esc(recipients.join("، ")) + "</span>" : "") +
         "</div>" +
@@ -2105,6 +2117,261 @@
     e.preventDefault(); e.stopPropagation(); openDiscussionDialog();
   });
 
+
+  // ---------- بحث عربي Ctrl+K ----------
+  // بحث من جهة العميل داخل جلسة Ali المسجلة: أحدث 2000 رسالة من كل
+  // الغرف عبر نفس مسار Supabase/RLS، وتطبيع عربي في search.js.
+  // لا تغيير قاعدة بيانات ولا صلاحيات جديدة. الحد معلن في الحوار،
+  // والأقدم من أحدث 2000 رسالة خارج البحث بصراحة.
+  function isHiddenInternalMessage(m) {
+    if (m.senderType !== "system") return false;
+    if (m.routingStatus === "حالة التوجيه" &&
+        /^(اتسجلت رسالتك|رسالتك اتسجلت)/.test(m.body || "")) return true;
+    if (m.routingStatus === "طلب ملخص جلسة" ||
+        /^\[طلب ملخص جلسة أعضاء\]/.test(m.body || "")) return true;
+    return false;
+  }
+  function populateSearchFilters() {
+    var roomSel = $("searchRoomFilter");
+    var senderSel = $("searchSenderFilter");
+    var roomVal = roomSel.value || "all";
+    var senderVal = senderSel.value || "all";
+    roomSel.innerHTML = '<option value="all">كل الغرف</option>' + state.projects.map(function (p) {
+      return '<option value="' + esc(p.id) + '">' + esc(p.name) + "</option>";
+    }).join("");
+    senderSel.innerHTML = '<option value="all">كل المرسلين</option>' +
+      '<option value="ali">Ali</option><option value="system">النظام</option>' +
+      state.seats.map(function (seat) {
+        return '<option value="' + esc(seat.id) + '">' + esc(seat.name) + "</option>";
+      }).join("");
+    roomSel.value = roomById(roomVal) ? roomVal : "all";
+    senderSel.value = (senderVal === "all" || senderVal === "ali" ||
+      senderVal === "system" || seatById(senderVal)) ? senderVal : "all";
+  }
+  function searchScopeText() {
+    if (!searchCorpus) return "بنبحث في أحدث " + SEARCH_LIMIT + " رسالة من كل الغرف.";
+    if (searchCorpus.length >= SEARCH_LIMIT) {
+      return "البحث داخل أحدث " + SEARCH_LIMIT + " رسالة من كل الغرف؛ " +
+        "الأقدم من كده مش داخل البحث ده.";
+    }
+    return "البحث داخل " + searchCorpus.length + " رسالة متاحة لجلستك من كل الغرف " +
+      "(الحد الأقصى " + SEARCH_LIMIT + ").";
+  }
+  function loadSearchCorpus(force) {
+    var fresh = searchCorpus && (Date.now() - searchLoadedAt < 60000);
+    if (fresh && !force) return Promise.resolve(searchCorpus);
+    if (searchLoadPromise) return searchLoadPromise;
+    var fetchMessages = typeof store.listSearchMessages === "function"
+      ? store.listSearchMessages(SEARCH_LIMIT)
+      : Promise.resolve(state.messages.slice());
+    searchLoadPromise = fetchMessages.then(function (rows) {
+      // رسائل حية أحدث من الجلب لا تضيع من البحث.
+      var byId = {};
+      (rows || []).forEach(function (m) { byId[m.id] = m; });
+      state.messages.forEach(function (m) { byId[m.id] = m; });
+      searchCorpus = Object.keys(byId).map(function (id) { return byId[id]; })
+        .filter(function (m) { return !isHiddenInternalMessage(m); })
+        .sort(function (a, b) {
+          return String(b.createdAt).localeCompare(String(a.createdAt));
+        }).slice(0, SEARCH_LIMIT);
+      searchLoadedAt = Date.now();
+      searchLoadPromise = null;
+      return searchCorpus;
+    }).catch(function (err) {
+      searchLoadPromise = null;
+      throw err;
+    });
+    return searchLoadPromise;
+  }
+  function searchDateFrom() {
+    var v = $("searchDateFilter").value;
+    if (v === "all") return null;
+    var now = new Date();
+    if (v === "today") {
+      now.setHours(0, 0, 0, 0);
+      return now.getTime();
+    }
+    var days = Number(v);
+    return isNaN(days) ? null : Date.now() - days * 24 * 60 * 60 * 1000;
+  }
+  function snippetHtml(snippet) {
+    var html = snippet.truncatedStart ? "… " : "";
+    html += snippet.segments.map(function (seg) {
+      return seg.match ? "<mark>" + esc(seg.text) + "</mark>" : esc(seg.text);
+    }).join("");
+    if (snippet.truncatedEnd) html += " …";
+    return html;
+  }
+  function runSearch() {
+    var status = $("searchStatus");
+    var box = $("searchResults");
+    var query = $("searchInput").value.trim();
+    $("searchScopeNote").textContent = searchScopeText() +
+      " التطبيع العربي شغال: «زراعه» تلاقي «زراعة» والأرقام المشرقية زي الغربية.";
+    if (!query) {
+      status.textContent = searchCorpus
+        ? "اكتب كلمة أو عبارة، والبحث هيشتغل وانت بتكتب."
+        : "جارٍ تحميل الرسائل للبحث…";
+      box.innerHTML = "";
+      return;
+    }
+    if (!searchCorpus) {
+      status.textContent = "جارٍ تحميل أحدث الرسائل للبحث…";
+      box.innerHTML = '<p class="search-empty">لحظة واحدة…</p>';
+      return;
+    }
+    if (!window.HQSearch) {
+      status.textContent = "وحدة البحث ما اتحملتش. حدّث الصفحة وحاول تاني.";
+      box.innerHTML = "";
+      return;
+    }
+    // رسائل وصلت لحظيًا بعد جلب جسم البحث تدخل البحث فورًا.
+    var corpusById = {};
+    searchCorpus.forEach(function (m) { corpusById[m.id] = m; });
+    state.messages.forEach(function (m) {
+      if (!isHiddenInternalMessage(m)) corpusById[m.id] = m;
+    });
+    searchCorpus = Object.keys(corpusById).map(function (id) { return corpusById[id]; })
+      .sort(function (a, b) {
+        return String(b.createdAt).localeCompare(String(a.createdAt));
+      }).slice(0, SEARCH_LIMIT);
+    var hits = window.HQSearch.searchMessages(searchCorpus, query, {
+      roomId: $("searchRoomFilter").value,
+      senderId: $("searchSenderFilter").value,
+      from: searchDateFrom()
+    }, { maxResults: 100 });
+    if (!hits.length) {
+      status.textContent = "مفيش نتائج لـ«" + query + "» ضمن النطاق والفلاتر دي. " +
+        "جرّب كلمة أقصر أو وسّع الفلاتر.";
+      box.innerHTML = '<p class="search-empty">لا نتائج. البحث جزئي بعد التطبيع، فكلمة أقصر غالبًا تلاقي أكتر.</p>';
+      return;
+    }
+    status.textContent = hits.length + (hits.length >= 100 ? "+ نتيجة (أول ١٠٠ بس)" : " نتيجة") +
+      " — العبارة الكاملة أولًا، ثم عدد الكلمات، ثم الأحدث. دوس نتيجة تروح لرسالتها.";
+    box.innerHTML = hits.map(function (hit) {
+      var m = hit.message;
+      var room = roomById(m.roomId);
+      return '<button type="button" class="search-result" data-search-msg="' + esc(m.id) +
+        '" data-search-room="' + esc(m.roomId) + '">' +
+        '<span class="search-result-meta"><b>' + esc(room ? room.name : m.roomId) + "</b> · " +
+        esc(m.senderName || m.senderId) + " · " + esc(fmtDate(m.createdAt)) +
+        (hit.totalTokens > 1
+          ? ' <span class="search-match-note">' +
+            (hit.phraseHit ? "عبارة كاملة" : hit.matchedTokens + " من " + hit.totalTokens + " كلمات") +
+            "</span>"
+          : "") +
+        "</span>" +
+        '<span class="search-result-snippet">' + snippetHtml(hit.snippet) + "</span>" +
+        "</button>";
+    }).join("");
+  }
+  function openSearchDialog() {
+    var dlg = $("searchDialog");
+    if (!dlg) return;
+    populateSearchFilters();
+    if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
+    else dlg.setAttribute("open", "");
+    $("searchRetryBtn").hidden = true;
+    runSearch();
+    window.setTimeout(function () {
+      var input = $("searchInput");
+      input.focus();
+      input.select();
+    }, 30);
+    loadSearchCorpus(false).then(function () {
+      if (dlg.open) runSearch();
+    }).catch(function (err) {
+      if (!dlg.open) return;
+      $("searchStatus").textContent = "تعذر تحميل الرسائل للبحث: " +
+        String((err && err.message) || err) + ". جلستك وRLS زي ما هما، جرّب تاني.";
+      $("searchResults").innerHTML = '<p class="search-empty">البحث واقف على تحميل الرسائل. دوس «حاول تاني».</p>';
+      $("searchRetryBtn").hidden = false;
+    });
+  }
+  function closeSearchDialog() {
+    var dlg = $("searchDialog");
+    if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
+    else if (dlg) dlg.removeAttribute("open");
+  }
+  function jumpToSearchResult(messageId, roomId) {
+    var message = null;
+    (searchCorpus || []).concat(state.messages).forEach(function (m) {
+      if (!message && m.id === messageId) message = m;
+    });
+    if (!message || !roomById(roomId)) {
+      $("searchStatus").textContent = "الرسالة أو غرفتها مش موجودة في البيانات الحالية. حدّث الصفحة وحاول تاني.";
+      return;
+    }
+    // رسالة أقدم من أحدث 500 محملة في الشات تدخل الحالة مؤقتًا حتى
+    // تُعرض وتُبرز في غرفتها؛ تحديث كامل لاحق يرجع لحد التحميل العادي.
+    if (!state.messages.some(function (m) { return m.id === messageId; })) {
+      state.messages.push(message);
+      state.messages.sort(function (a, b) {
+        return String(a.createdAt).localeCompare(String(b.createdAt)) ||
+          String(a.id).localeCompare(String(b.id));
+      });
+    }
+    state.roomId = roomId;
+    state.taskRoomFilter = roomId;
+    $("messagePacketBox").hidden = true;
+    searchHighlightId = messageId;
+    closeSearchDialog();
+    renderAll(false);
+    window.requestAnimationFrame(function () {
+      var target = null;
+      document.querySelectorAll("#messages [data-message-id]").forEach(function (el) {
+        if (el.getAttribute("data-message-id") === messageId) target = el;
+      });
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.setAttribute("tabindex", "-1");
+        target.focus({ preventScroll: true });
+      }
+      if (searchHighlightTimer) window.clearTimeout(searchHighlightTimer);
+      searchHighlightTimer = window.setTimeout(function () {
+        searchHighlightId = "";
+        document.querySelectorAll("#messages .is-search-hit").forEach(function (el) {
+          el.classList.remove("is-search-hit");
+        });
+      }, 5000);
+    });
+  }
+  $("searchBtn").addEventListener("click", openSearchDialog);
+  $("searchCloseBtn").addEventListener("click", closeSearchDialog);
+  $("searchRetryBtn").addEventListener("click", function () {
+    $("searchRetryBtn").hidden = true;
+    searchCorpus = null;
+    openSearchDialog();
+  });
+  $("searchInput").addEventListener("input", function () {
+    if (searchDebounce) window.clearTimeout(searchDebounce);
+    searchDebounce = window.setTimeout(runSearch, 120);
+  });
+  ["searchRoomFilter", "searchSenderFilter", "searchDateFilter"].forEach(function (id) {
+    $(id).addEventListener("change", runSearch);
+  });
+  $("searchResults").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-search-msg]");
+    if (!btn) return;
+    jumpToSearchResult(btn.getAttribute("data-search-msg"),
+      btn.getAttribute("data-search-room"));
+  });
+  $("searchDialog").addEventListener("keydown", function (e) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    var results = Array.prototype.slice.call(
+      document.querySelectorAll("#searchResults .search-result"));
+    if (!results.length) return;
+    var at = results.indexOf(document.activeElement);
+    e.preventDefault();
+    if (e.key === "ArrowDown") {
+      (results[at + 1] || results[0]).focus();
+    } else if (at <= 0) {
+      $("searchInput").focus();
+    } else {
+      results[at - 1].focus();
+    }
+  });
+
   // ---------- اختصارات لوحة المفاتيح والدرج ----------
   function closeSupportDrawer() {
     state.tab = null;
@@ -2148,7 +2415,9 @@
       e.preventDefault(); $("shortcutsBtn").click();
     } else if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
       e.preventDefault(); $("sidebarToggleBtn").click();
-    } else if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K" || e.code === "KeyK")) {
+      e.preventDefault(); openSearchDialog();
+    } else if (e.altKey && (e.key === "c" || e.key === "C" || e.code === "KeyC")) {
       e.preventDefault(); $("composerText").focus();
     } else if (e.altKey && (e.key === "t" || e.key === "T")) {
       e.preventDefault(); $("reportBtn").click();

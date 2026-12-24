@@ -38,6 +38,7 @@
     <span class="user-email" id="userEmail" dir="ltr" hidden></span>
     <button class="btn btn-ghost-light" id="changePasswordBtn" type="button" hidden>تغيير كلمة السر</button>
     <button class="btn btn-ghost-light" id="logoutBtn" type="button" hidden>تسجيل الخروج</button>
+    <button class="btn btn-ghost-light" id="searchBtn" type="button" title="بحث في رسائل كل الغرف (Ctrl+K)">بحث</button>
     <button class="btn btn-ghost-light" id="shortcutsBtn" type="button" title="اختصارات لوحة المفاتيح (Ctrl+/)">⌨ اختصارات</button>
     <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
     <button class="btn btn-accent" id="addAgentBtn" type="button">+ عضو جديد</button>
@@ -521,13 +522,46 @@
 </dialog>
 
 
+<dialog id="searchDialog" aria-labelledby="searchTitle">
+  <h2 id="searchTitle">بحث في رسائل المقر</h2>
+  <p class="hint" id="searchScopeNote">بنبحث في أحدث ٢٠٠٠ رسالة من كل الغرف، والتطبيع العربي شغال: «زراعه» تلاقي «زراعة» والأرقام المشرقية زي الغربية.</p>
+  <label>كلمة أو عبارة البحث
+    <input id="searchInput" type="search" autocomplete="off"
+           placeholder="مثال: زراعة ألمانيا، أو ١٢ رد، أو Antigravity">
+  </label>
+  <div class="search-filters">
+    <label>الغرفة
+      <select id="searchRoomFilter"></select>
+    </label>
+    <label>المرسل
+      <select id="searchSenderFilter"></select>
+    </label>
+    <label>التاريخ
+      <select id="searchDateFilter">
+        <option value="all">كل التواريخ</option>
+        <option value="today">النهارده</option>
+        <option value="7">آخر ٧ أيام</option>
+        <option value="30">آخر ٣٠ يوم</option>
+        <option value="90">آخر ٩٠ يوم</option>
+      </select>
+    </label>
+  </div>
+  <p class="search-status" id="searchStatus" role="status" aria-live="polite"></p>
+  <div class="search-results" id="searchResults"></div>
+  <div class="dialog-actions">
+    <button class="btn btn-ghost-light" type="button" id="searchRetryBtn" hidden>حاول تاني</button>
+    <button class="btn btn-accent" type="button" id="searchCloseBtn">قفل</button>
+  </div>
+</dialog>
+
 <dialog id="shortcutsDialog" aria-labelledby="shortcutsTitle">
   <h2 id="shortcutsTitle">اختصارات المقر</h2>
   <ul class="shortcuts-list">
     <li><kbd>Enter</kbd> إرسال الرسالة</li>
     <li><kbd>Shift</kbd> + <kbd>Enter</kbd> سطر جديد</li>
     <li><kbd>@</kbd> اختيار عضو بالمنشن، والأسهم وEnter للاختيار</li>
-    <li><kbd>Ctrl</kbd> + <kbd>K</kbd> الرجوع لصندوق الكتابة</li>
+    <li><kbd>Ctrl</kbd> + <kbd>K</kbd> بحث في رسائل كل الغرف</li>
+    <li><kbd>Alt</kbd> + <kbd>C</kbd> الرجوع لصندوق الكتابة</li>
     <li><kbd>Ctrl</kbd> + <kbd>B</kbd> فتح أو قفل الشريط الجانبي</li>
     <li><kbd>Alt</kbd> + <kbd>1</kbd> لحد <kbd>7</kbd> تبديل الغرف</li>
     <li><kbd>Alt</kbd> + <kbd>T</kbd> طلب تقرير عن المحادثة السابقة</li>
@@ -547,6 +581,7 @@
 <script src="vendor/marked-18.4.4.umd.js"></script>
 <script src="vendor/dompurify-3.5.2.min.js"></script>
 <script src="markdown.js"></script>
+<script src="search.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

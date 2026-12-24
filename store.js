@@ -424,6 +424,16 @@
       return Promise.resolve(project);
     },
     listMessages: function () { return Promise.resolve(loadLocal().messages); },
+    // بحث Ctrl+K: أحدث رسائل كل الغرف بحد معلن، من نفس البيانات
+    // المحلية هنا، ومن نفس جلسة Supabase وRLS في النسخة الخادمية.
+    listSearchMessages: function (limit) {
+      var cap = Math.max(1, Math.min(2000, Number(limit) || 2000));
+      var sorted = loadLocal().messages.slice().sort(function (a, b) {
+        return String(b.createdAt).localeCompare(String(a.createdAt)) ||
+          String(b.id).localeCompare(String(a.id));
+      });
+      return Promise.resolve(sorted.slice(0, cap));
+    },
     createMessage: function (msg) {
       var db = loadLocal();
       msg.id = uid("msg");
@@ -791,6 +801,19 @@
         return rows(client.from("messages").select("*")
           .order("created_at", { ascending: false }).limit(500)).then(function (rs) {
           return rs.reverse().map(messageFromRow);
+        });
+      },
+      // بحث Ctrl+K من جهة العميل: أحدث رسائل كل الغرف بحد معلن
+      // (2000 كحد أقصى) عبر نفس عميل الجلسة المسجلة، فتظل RLS هي
+      // الحاكمة ولا صلاحيات أو مفاتيح جديدة. أعمدة البحث فقط،
+      // لا recipients/mentions، حتى يبقى الحمل أخف. التطبيع
+      // والمطابقة في search.js على جهاز Ali، لا تغيير قاعدة بيانات.
+      listSearchMessages: function (limit) {
+        var cap = Math.max(1, Math.min(2000, Number(limit) || 2000));
+        return rows(client.from("messages")
+          .select("id,project_id,sender_type,sender_seat_id,sender_name,body,routing_status,created_at")
+          .order("created_at", { ascending: false }).limit(cap)).then(function (rs) {
+          return rs.map(messageFromRow);
         });
       },
       createMessage: function (msg) {
