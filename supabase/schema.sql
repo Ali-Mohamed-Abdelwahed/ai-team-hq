@@ -129,6 +129,47 @@ create table if not exists public.activity_log (
 );
 alter table public.activity_log add column if not exists project_id text references public.projects(id) on delete set null;
 
+
+-- ---------- جلسات النقاش والنقد المتبادل ----------
+-- بروتوكول 4 جولات يديره Muse الرئيس: اقتراحات مستقلة، نقد متبادل،
+-- رد وتعديل، ثم تركيب وقرار عند بوابة اعتماد Ali. الجلسة داخل غرفة،
+-- وكل رد مرتبط بالجلسة والجولة والعضو حتى لا تختلط الهويات.
+create table if not exists public.discussion_sessions (
+  id                   uuid primary key default gen_random_uuid(),
+  project_id           text not null references public.projects(id) on delete cascade,
+  title                text not null check (char_length(title) between 1 and 200),
+  question             text not null default '',
+  goal                 text not null default '',
+  constraints          text not null default '',
+  acceptance_criteria  text not null default '',
+  participant_seat_ids text[] not null default '{}',
+  red_team_seat_id     text references public.seats(id) on delete set null,
+  fact_checker_seat_id text references public.seats(id) on delete set null,
+  rounds_total         int not null default 4 check (rounds_total = 4),
+  current_round        int not null default 1 check (current_round between 1 and 4),
+  status               text not null default 'active'
+                       check (status in ('active','synthesis','awaiting_approval','approved','changes_requested','rejected')),
+  skipped              jsonb not null default '[]'::jsonb,
+  synthesis            text not null default '',
+  decision             text not null default ''
+                       check (decision in ('','approved','changes','rejected')),
+  decision_note        text not null default '',
+  created_at           timestamptz not null default now(),
+  updated_at           timestamptz not null default now()
+);
+
+create table if not exists public.discussion_replies (
+  id         uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.discussion_sessions(id) on delete cascade,
+  project_id text not null references public.projects(id) on delete cascade,
+  round      int not null check (round between 1 and 4),
+  seat_id    text not null references public.seats(id) on delete restrict,
+  body       text not null check (char_length(body) > 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (session_id, round, seat_id)
+);
+
 create index if not exists messages_project_idx   on public.messages(project_id, created_at);
 create index if not exists tasks_project_idx      on public.tasks(project_id);
 create index if not exists tasks_status_idx       on public.tasks(status);
@@ -137,6 +178,8 @@ create index if not exists responses_task_idx     on public.responses(task_id);
 create index if not exists responses_project_idx  on public.responses(project_id);
 create index if not exists responses_status_idx   on public.responses(status);
 create index if not exists activity_created_idx   on public.activity_log(created_at desc);
+create index if not exists discussions_project_idx on public.discussion_sessions(project_id, created_at desc);
+create index if not exists discussion_replies_session_idx on public.discussion_replies(session_id, round, created_at);
 
 -- تحديث updated_at تلقائيًا
 create or replace function public.set_updated_at()
@@ -160,6 +203,16 @@ create trigger projects_set_updated_at
   before update on public.projects
   for each row execute function public.set_updated_at();
 
+drop trigger if exists discussion_sessions_set_updated_at on public.discussion_sessions;
+create trigger discussion_sessions_set_updated_at
+  before update on public.discussion_sessions
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists discussion_replies_set_updated_at on public.discussion_replies;
+create trigger discussion_replies_set_updated_at
+  before update on public.discussion_replies
+  for each row execute function public.set_updated_at();
+
 -- ---------- RLS ----------
 alter table public.seats        enable row level security;
 alter table public.projects     enable row level security;
@@ -168,6 +221,8 @@ alter table public.tasks        enable row level security;
 alter table public.responses    enable row level security;
 alter table public.decisions    enable row level security;
 alter table public.activity_log enable row level security;
+alter table public.discussion_sessions enable row level security;
+alter table public.discussion_replies  enable row level security;
 
 -- سياسة واحدة لكل جدول: المسجلون فقط، قراءة وكتابة.
 -- لقيد الإيميل الواحد استبدل شرط using/with check بـ:
@@ -176,7 +231,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['seats','projects','messages','tasks','responses','decisions','activity_log']
+  foreach t in array array['seats','projects','messages','tasks','responses','decisions','activity_log','discussion_sessions','discussion_replies']
   loop
     execute format('drop policy if exists %I on public.%I', t || '_authenticated_all', t);
     execute format(
@@ -190,11 +245,13 @@ $$;
 -- صلاحيات الجداول صراحة: anon (زائر غير مسجل) لا يملك شيئًا،
 -- وauthenticated وحده يقرأ ويكتب، وفوق ذلك تحكمه سياسات RLS أعلاه.
 revoke all on public.seats, public.projects, public.messages, public.tasks,
-              public.responses, public.decisions, public.activity_log
+              public.responses, public.decisions, public.activity_log,
+              public.discussion_sessions, public.discussion_replies
   from anon;
 grant select, insert, update, delete
   on public.seats, public.projects, public.messages, public.tasks,
-     public.responses, public.decisions, public.activity_log
+     public.responses, public.decisions, public.activity_log,
+     public.discussion_sessions, public.discussion_replies
   to authenticated;
 grant usage, select on sequence public.activity_log_id_seq to authenticated;
 
