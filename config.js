@@ -12,6 +12,6 @@
 // أي شيء في الواجهة يراه كل زائر لأن الكود منشور عامًا. الأسرار مكانها
 // Edge Function secrets على الخادم فقط.
 window.HQ_CONFIG = {
-  supabaseUrl: "",
-  supabaseAnonKey: ""
+  supabaseUrl: "https://lubapvolggsooicgvndt.supabase.co",
+  supabaseAnonKey: "sb_publishable_Gcyipqx8DpCODuToewplWQ_LKbeiBkx"
 };
