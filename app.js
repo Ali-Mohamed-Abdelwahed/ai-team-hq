@@ -1178,7 +1178,15 @@
   function renderMessages(scrollBottom) {
     var box = $("messages");
     var prevTop = box.scrollTop;
-    var msgs = state.messages.filter(function (m) { return m.roomId === state.roomId; });
+    var msgs = state.messages.filter(function (m) {
+      if (m.roomId !== state.roomId) return false;
+      // إخفاء رسائل حالة التوجيه القديمة الطويلة من العرض: شرائح
+      // التسليم تحت كل رسالة هي الدليل، ولا حاجة لفقاعة نظام بعد
+      // كل إرسال. الصفوف باقية في قاعدة البيانات كما هي.
+      if (m.senderType === "system" && m.routingStatus === "حالة التوجيه" &&
+          /^(اتسجلت رسالتك|رسالتك اتسجلت)/.test(m.body || "")) return false;
+      return true;
+    });
     if (!msgs.length) {
       box.innerHTML = '<div class="msg msg-system"><div class="msg-body">الغرفة دي فاضية لسه. اكتب أول رسالة تحت واختار مين يرد.</div></div>';
       return;
@@ -1215,21 +1223,13 @@
   // لأي عضو؛ الدليل هو شرائح حالة التسليم تحت الرسالة نفسها، وهي
   // تتحدث لحظيًا من صفوف message_deliveries على الخادم.
   function routingNotices(recipients) {
+    // لا فقاعة نظام بعد كل رسالة: شرائح التسليم تحت الرسالة نفسها
+    // تقول الحالة بصدق (في الانتظار/بيرد/رد/فشل/غير موصول). تنبيه
+    // واحد قصير فقط لو الرسالة بلا مستلمين أصلًا.
     if (!recipients.length) {
-      return ["رسالتك اتسجلت في الغرفة من غير مستلمين، لأن مفيش عضو مختار ولا منشن. اختار عضوًا من الشرائح أو اعمل منشن لو عايز رد."];
+      return ["من غير مستلمين — اختار عضو أو اعمل منشن لو عايز رد."];
     }
-    var connected = recipients.filter(function (s) { return s.connection === "connected"; });
-    var waiting = recipients.filter(function (s) { return s.connection !== "connected"; });
-    var parts = ["اتسجلت رسالتك واتعملت حالة تسليم لكل مستلم تحتها."];
-    if (connected.length) {
-      parts.push(connected.map(function (s) { return s.name; }).join(" و") +
-        " في طابور التسليم، وحالته تحت الرسالة هي الدليل: في الانتظار، تم التنبيه، بيرد، رد، أو فشل.");
-    }
-    if (waiting.length) {
-      parts.push(waiting.map(function (s) { return s.name; }).join(" و") +
-        " غير موصول بعد، فلم يصله أي تنبيه بهذه الرسالة، ولن يرد عليها حتى يُفعَّل طريقه ويُختبر.");
-    }
-    return [parts.join(" ")];
+    return [];
   }
 
   // ---------- حزم التسليم العامة ----------
@@ -1763,9 +1763,7 @@
           return pollLiveMessages();
         }).catch(function (err) {
           return systemMessage(state.roomId,
-            "تعذر تنبيه Gemini من المتصفح: " +
-            String((err && err.message) || err || "خطأ غير معروف") +
-            ". حالة تسليمه تحت رسالتك هي المرجع، ولم يُدَّعَ أنه تنبّه أو رد.",
+            "⚠️ Gemini: فشل التنبيه — شوف شريحة التسليم تحت رسالتك.",
             "حالة التوجيه").then(function () { return refresh(true); });
         });
       }
