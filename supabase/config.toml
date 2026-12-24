@@ -3,3 +3,11 @@
 # والدالة نفسها تتحقق من المستخدم ومن وضع الطابور فوق ذلك.
 [functions.dispatch-gemini]
 verify_jwt = true
+
+# verify_jwt=false مقصود هنا وحده: فعل status في muse-bridge عام
+# بلا أي محتوى (أعداد ومعرّفات وأوقات فقط) حتى يستطيع خطاف Muse
+# فحصه دوريًا وإيقاظ العامل. كل فعل يقرأ محتوى أو يكتب (claim /
+# reply / fail) تفرض الدالة نفسها عليه ترويسة x-muse-bridge-secret
+# مطابقة لسر MUSE_BRIDGE_SECRET في أسرار الخادم، وغيابه يعني 503.
+[functions.muse-bridge]
+verify_jwt = false
