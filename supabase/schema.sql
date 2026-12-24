@@ -648,7 +648,6 @@ declare
   v_session uuid;
   v_status text;
   v_recipients text[];
-  v_summary_id uuid;
 begin
   -- رسالة Ali: تسليم لكل مستلم كما كان، بلا جلسة أعضاء.
   if new.sender_type = 'ali' then
@@ -704,29 +703,15 @@ begin
   where id = v_session;
 
   -- انتهاء الجلسة: بلغت 12 ردًا، أو رد بلا منشن بعد تبادلين على
-  -- الأقل، أو أوقفها Ali. عندها ملخص واحد يطلبه النظام من Muse،
-  -- ولا تسليمات أعضاء بعدها.
+  -- الأقل، أو أوقفها Ali. الجلسة تنتهي بصمت: لا ملخص تلقائي ولا
+  -- رسالة نظام ولا تسليمات أعضاء بعدها (قرار Ali 2026-12-24؛
+  -- التقرير عن المحادثة يُطلب يدويًا بزر «طلب تقرير»).
   if v_status = 'stopped'
      or new.agent_exchange >= 12
      or (coalesce(array_length(v_recipients, 1), 0) = 0 and new.agent_exchange >= 2) then
     update public.agent_sessions
     set status = 'ended', ended_at = now()
     where id = v_session and status in ('active','stopped');
-    if found then
-      insert into public.messages
-        (project_id, sender_type, sender_name, body, recipients, mentions,
-         routing_status, agent_session_id, agent_exchange)
-      values
-        (new.project_id, 'system', 'النظام',
-         '[طلب ملخص جلسة أعضاء] خلصت محادثة الأعضاء في الغرفة دي بعد '
-           || new.agent_exchange || ' رد. اكتب ملخصًا واحدًا قصيرًا يبدأ بـ«ملخص المحادثة:» فيه اتكلموا في إيه وطلعوا بإيه، من غير ما تمنشن أي عضو.',
-         array['muse'], array['Muse'], 'طلب ملخص جلسة', v_session, new.agent_exchange)
-      returning id into v_summary_id;
-      insert into public.message_deliveries
-        (message_id, seat_id, status, adapter, agent_session_id, exchange_no)
-      values (v_summary_id, 'muse', 'pending', 'muse-bridge', v_session, new.agent_exchange)
-      on conflict (message_id, seat_id) do nothing;
-    end if;
     return new;
   end if;
 
@@ -762,3 +747,40 @@ create trigger messages_create_deliveries
   for each row
   when (new.sender_type in ('ali','agent'))
   execute function public.create_message_deliveries();
+
+
+-- ---------- ذاكرة الغرفة الموثقة ----------
+-- جدول ذاكرة الغرفة من supabase/room-memory.sql (الملف المنفصل هو ما
+-- يلصقه Ali مرة واحدة في مشروع قائم، وفي آخره إلغاء الملخص التلقائي؛
+-- دالة التسليم أعلاه في هذا المخطط محدثة أصلًا بلا ملخص تلقائي).
+
+create table if not exists public.room_memory (
+  id                uuid primary key default gen_random_uuid(),
+  project_id        text not null references public.projects(id) on delete cascade,
+  kind              text not null check (kind in ('decision', 'fact', 'open_question')),
+  body              text not null check (char_length(body) between 1 and 1000),
+  source_message_id uuid references public.messages(id) on delete set null,
+  status            text not null default 'proposed'
+                    check (status in ('proposed', 'approved', 'rejected')),
+  proposed_by       text not null default '',
+  created_at        timestamptz not null default now(),
+  decided_at        timestamptz
+);
+
+create index if not exists room_memory_project_status_idx
+  on public.room_memory (project_id, status, created_at desc);
+
+alter table public.room_memory enable row level security;
+
+drop policy if exists room_memory_authenticated_all on public.room_memory;
+create policy room_memory_authenticated_all
+  on public.room_memory for all to authenticated
+  using (true) with check (true);
+
+revoke all on public.room_memory from anon;
+grant select, insert, update, delete on public.room_memory to authenticated;
+grant select, insert, update, delete on public.room_memory to service_role;
+
+-- اختياري لاحقًا لو حبيت ذاكرة الغرفة تتحدث لحظيًا في الواجهة:
+-- alter publication supabase_realtime add table public.room_memory;
+-- (الواجهة الحالية تعيد التحميل عند فتح التبويب وتبديل الغرفة، فليس لازمًا.)

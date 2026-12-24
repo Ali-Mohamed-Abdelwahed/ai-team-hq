@@ -1,5 +1,6 @@
 -- ربط العضو بالعضو (2026-12-24): منشن عضو لعضو موصول يخلق تسليمًا
--- حقيقيًا يصحّيه، بحد 12 ردًا للجلسة، وملخص واحد عند الانتهاء،
+-- حقيقيًا يصحّيه، بحد 12 ردًا للجلسة، وانتهاء صامت بلا ملخص تلقائي
+-- (التقرير يدوي بزر «طلب تقرير عن المحادثة السابقة»)،
 -- وإيقاف بيد Ali. آمن لإعادة التشغيل على مشروع ai-team-hq فقط.
 
 create table if not exists public.agent_sessions (
@@ -43,7 +44,6 @@ declare
   v_session uuid;
   v_status text;
   v_recipients text[];
-  v_summary_id uuid;
 begin
   -- رسالة Ali: تسليم لكل مستلم كما كان، بلا جلسة أعضاء.
   if new.sender_type = 'ali' then
@@ -99,29 +99,15 @@ begin
   where id = v_session;
 
   -- انتهاء الجلسة: بلغت 12 ردًا، أو رد بلا منشن بعد تبادلين على
-  -- الأقل، أو أوقفها Ali. عندها ملخص واحد يطلبه النظام من Muse،
-  -- ولا تسليمات أعضاء بعدها.
+  -- الأقل، أو أوقفها Ali. الجلسة تنتهي بصمت: لا ملخص تلقائي ولا
+  -- رسالة نظام ولا تسليمات أعضاء بعدها (قرار Ali 2026-12-24؛
+  -- التقرير عن المحادثة يُطلب يدويًا بزر «طلب تقرير»).
   if v_status = 'stopped'
      or new.agent_exchange >= 12
      or (coalesce(array_length(v_recipients, 1), 0) = 0 and new.agent_exchange >= 2) then
     update public.agent_sessions
     set status = 'ended', ended_at = now()
     where id = v_session and status in ('active','stopped');
-    if found then
-      insert into public.messages
-        (project_id, sender_type, sender_name, body, recipients, mentions,
-         routing_status, agent_session_id, agent_exchange)
-      values
-        (new.project_id, 'system', 'النظام',
-         '[طلب ملخص جلسة أعضاء] خلصت محادثة الأعضاء في الغرفة دي بعد '
-           || new.agent_exchange || ' رد. اكتب ملخصًا واحدًا قصيرًا يبدأ بـ«ملخص المحادثة:» فيه اتكلموا في إيه وطلعوا بإيه، من غير ما تمنشن أي عضو.',
-         array['muse'], array['Muse'], 'طلب ملخص جلسة', v_session, new.agent_exchange)
-      returning id into v_summary_id;
-      insert into public.message_deliveries
-        (message_id, seat_id, status, adapter, agent_session_id, exchange_no)
-      values (v_summary_id, 'muse', 'pending', 'muse-bridge', v_session, new.agent_exchange)
-      on conflict (message_id, seat_id) do nothing;
-    end if;
     return new;
   end if;
 
