@@ -1,0 +1,335 @@
+-- مقر فريق AI — مخطط قاعدة البيانات (Supabase / PostgreSQL)
+-- ==========================================================
+-- مقر عام يجمع كل الـ AI لكل مشاريع Ali: شات جماعي هو القلب، والمشاريع
+-- غرف/قنوات داخله (المجلس العام افتراضيًا، ورادار المنح غرفة واحدة).
+-- يُشغَّل مرة واحدة في SQL Editor داخل مشروع Supabase جديد منفصل خاص
+-- بالمقر وحده. غرفة «رادار المنح» هنا مجرد غرفة شات/مهام داخل المقر،
+-- بلا أي ربط بقاعدة بيانات الرادار أو تعديل عليها. خطوات التنفيذ
+-- بالترتيب في supabase/SETUP.md.
+-- السكربت آمن لإعادة التشغيل: جداول if not exists، أعمدة ترقية
+-- add column if not exists، وبذرة بلا تكرار.
+--
+-- الأمان:
+-- - RLS مفعّل على كل الجداول، ولا سياسة تسمح لغير المسجلين (anon).
+-- - السياسات الحالية: أي مستخدم مسجل (authenticated) يقرأ ويكتب.
+--   لذلك يجب تعطيل التسجيل العام (Auth > Providers > Email >
+--   إيقاف Sign-ups) وإنشاء مستخدم Ali وحده يدويًا.
+-- - لقيد أقوى بإيميل Ali فقط، فعّل السطر المعلّق داخل كل سياسة
+--   بعد وضع الإيميل الحقيقي، أو أعد إنشاء السياسات به.
+-- - لا أسرار هنا: مفتاح Gemini وكلمات مرور البريد لا تدخل قاعدة
+--   البيانات ولا الواجهة؛ مكانها أسرار Edge Function على الخادم.
+
+create extension if not exists pgcrypto;
+
+-- ---------- الكراسي / الأعضاء ----------
+create table if not exists public.seats (
+  id                text primary key,
+  name              text not null,
+  handle            text not null default '',
+  role              text not null,
+  department        text not null default '',
+  connection_status text not null check (connection_status in ('connected','waiting','browser')),
+  connection_label  text not null,
+  method            text not null default 'browser'
+                    check (method in ('chat','api','email','browser','files')),
+  contact           text not null default '',
+  color             text not null default '#6d5ba8',
+  enabled           boolean not null default true,
+  note              text not null default '',
+  sort_order        int  not null default 0,
+  created_at        timestamptz not null default now()
+);
+-- ترقية من نسخة الرادار الأولى إن وجدت
+alter table public.seats add column if not exists handle     text not null default '';
+alter table public.seats add column if not exists department text not null default '';
+alter table public.seats add column if not exists method     text not null default 'browser';
+alter table public.seats add column if not exists contact    text not null default '';
+alter table public.seats add column if not exists color      text not null default '#6d5ba8';
+alter table public.seats add column if not exists enabled    boolean not null default true;
+
+-- ---------- الغرف / المشاريع ----------
+create table if not exists public.projects (
+  id          text primary key,
+  name        text not null check (char_length(name) between 1 and 120),
+  description text not null default '',
+  goal        text not null default '',
+  rules       text not null default '',
+  status      text not null default 'نشط',
+  sort_order  int  not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+-- ---------- رسائل الشات ----------
+create table if not exists public.messages (
+  id             uuid primary key default gen_random_uuid(),
+  project_id     text not null references public.projects(id) on delete cascade,
+  sender_type    text not null check (sender_type in ('ali','agent','system')),
+  sender_seat_id text references public.seats(id) on delete set null,
+  sender_name    text not null,
+  body           text not null check (char_length(body) > 0),
+  recipients     text[] not null default '{}',
+  mentions       text[] not null default '{}',
+  routing_status text not null default '',
+  created_at     timestamptz not null default now()
+);
+
+-- ---------- المهام ----------
+create table if not exists public.tasks (
+  id                  uuid primary key default gen_random_uuid(),
+  project_id          text references public.projects(id) on delete set null,
+  title               text not null check (char_length(title) between 1 and 200),
+  description         text not null default '',
+  acceptance_criteria text not null default '',
+  status              text not null default 'جديدة'
+                      check (status in ('جديدة','مسندة','قيد التنفيذ','بانتظار الرد','بانتظار الاعتماد','منجزة')),
+  assignee_seat_id    text references public.seats(id) on delete set null,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+alter table public.tasks add column if not exists project_id text references public.projects(id) on delete set null;
+
+-- ---------- الردود ----------
+create table if not exists public.responses (
+  id             uuid primary key default gen_random_uuid(),
+  project_id     text references public.projects(id) on delete set null,
+  task_id        uuid not null references public.tasks(id) on delete cascade,
+  seat_id        text not null references public.seats(id) on delete restrict,
+  body           text not null check (char_length(body) > 0),
+  status         text not null default 'جديد'
+                 check (status in ('جديد','قيد المراجعة','معتمد','مرفوض')),
+  merged_to_chat boolean not null default false,
+  created_at     timestamptz not null default now(),
+  reviewed_at    timestamptz
+);
+alter table public.responses add column if not exists project_id     text references public.projects(id) on delete set null;
+alter table public.responses add column if not exists merged_to_chat boolean not null default false;
+
+-- ---------- القرارات ----------
+create table if not exists public.decisions (
+  id          uuid primary key default gen_random_uuid(),
+  project_id  text references public.projects(id) on delete set null,
+  response_id uuid references public.responses(id) on delete set null,
+  task_id     uuid references public.tasks(id) on delete set null,
+  decision    text not null check (decision in ('approved','rejected','note')),
+  note        text not null default '',
+  created_by  uuid default auth.uid(),
+  created_at  timestamptz not null default now()
+);
+alter table public.decisions add column if not exists project_id text references public.projects(id) on delete set null;
+
+-- ---------- سجل النشاط ----------
+create table if not exists public.activity_log (
+  id         bigint generated always as identity primary key,
+  project_id text references public.projects(id) on delete set null,
+  actor      text not null,
+  action     text not null,
+  details    text not null default '',
+  created_at timestamptz not null default now()
+);
+alter table public.activity_log add column if not exists project_id text references public.projects(id) on delete set null;
+
+create index if not exists messages_project_idx   on public.messages(project_id, created_at);
+create index if not exists tasks_project_idx      on public.tasks(project_id);
+create index if not exists tasks_status_idx       on public.tasks(status);
+create index if not exists tasks_assignee_idx     on public.tasks(assignee_seat_id);
+create index if not exists responses_task_idx     on public.responses(task_id);
+create index if not exists responses_project_idx  on public.responses(project_id);
+create index if not exists responses_status_idx   on public.responses(status);
+create index if not exists activity_created_idx   on public.activity_log(created_at desc);
+
+-- تحديث updated_at تلقائيًا
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists tasks_set_updated_at on public.tasks;
+create trigger tasks_set_updated_at
+  before update on public.tasks
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists projects_set_updated_at on public.projects;
+create trigger projects_set_updated_at
+  before update on public.projects
+  for each row execute function public.set_updated_at();
+
+-- ---------- RLS ----------
+alter table public.seats        enable row level security;
+alter table public.projects     enable row level security;
+alter table public.messages     enable row level security;
+alter table public.tasks        enable row level security;
+alter table public.responses    enable row level security;
+alter table public.decisions    enable row level security;
+alter table public.activity_log enable row level security;
+
+-- سياسة واحدة لكل جدول: المسجلون فقط، قراءة وكتابة.
+-- لقيد الإيميل الواحد استبدل شرط using/with check بـ:
+--   (auth.jwt() ->> 'email') = 'ضع-إيميل-Ali-هنا'
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['seats','projects','messages','tasks','responses','decisions','activity_log']
+  loop
+    execute format('drop policy if exists %I on public.%I', t || '_authenticated_all', t);
+    execute format(
+      'create policy %I on public.%I for all to authenticated using (true) with check (true)',
+      t || '_authenticated_all', t
+    );
+  end loop;
+end;
+$$;
+
+-- صلاحيات الجداول صراحة: anon (زائر غير مسجل) لا يملك شيئًا،
+-- وauthenticated وحده يقرأ ويكتب، وفوق ذلك تحكمه سياسات RLS أعلاه.
+revoke all on public.seats, public.projects, public.messages, public.tasks,
+              public.responses, public.decisions, public.activity_log
+  from anon;
+grant select, insert, update, delete
+  on public.seats, public.projects, public.messages, public.tasks,
+     public.responses, public.decisions, public.activity_log
+  to authenticated;
+grant usage, select on sequence public.activity_log_id_seq to authenticated;
+
+-- ---------- بذرة الأعضاء الستة ----------
+insert into public.seats
+  (id, name, handle, role, department, connection_status, connection_label, method, color, enabled, note, sort_order) values
+  ('muse', 'Muse', 'Muse',
+   'الرئيس والمنسق: ينظّم الشغل، يوزّع المهام، ويطلع بالقرار النهائي لAli', 'الإدارة والتنسيق',
+   'connected', 'متصل عبر المحادثة', 'chat', '#a855f7', true,
+   'يدير المقر ويراجع مخرجات بقية الأعضاء قبل عرضها على Ali.', 1),
+  ('gemini', 'Gemini', 'Gemini',
+   'باحث ورأي ثانٍ: تحقق من المصادر وبدائل الحلول', 'البحث والشرح',
+   'waiting', 'بانتظار مفتاح API مجاني', 'api', '#3b82f6', true,
+   'التوصيل المباشر الحقيقي الأول المخطط له، عبر Edge Function على الخادم لا من الواجهة.', 2),
+  ('chatgpt', 'ChatGPT', 'ChatGPT',
+   'تصميم وتجربة استخدام ونصوص واجهة', 'التصميم',
+   'browser', 'عبر المتصفح — بانتظار التفعيل', 'browser', '#14b8a6', true,
+   'لا API مجانيًا للحساب المجاني؛ تُسلَّم الحزمة عبر المتصفح بواسطة Muse ويعود الرد إلى الشات.', 3),
+  ('claude', 'Claude', 'Claude',
+   'مراجعة كود ونقد الحلول', 'المراجعة والنقد',
+   'browser', 'عبر المتصفح — بانتظار التفعيل', 'browser', '#f97316', true,
+   'يراجع ما ينفذه غيره بعين ناقدة قبل اعتماد Ali.', 4),
+  ('instinct', 'Instinct', 'Instinct',
+   'عضو إضافي لمهام بحث وتنفيذ جانبية', 'تنفيذ جانبي',
+   'browser', 'بريد/متصفح — بانتظار التفعيل', 'email', '#ec4899', true,
+   'تنبيه: صلاحياته واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة ومراجعة.', 5),
+  ('antigravity', 'Antigravity', 'Antigravity',
+   'ذراع تنفيذ الكود على كمبيوتر Ali', 'تنفيذ الكود',
+   'waiting', 'بانتظار جسر ملفات Tailscale', 'files', '#22c55e', true,
+   'يستلم حزمة المهمة ملفًا في فولدر مشترك وينفذ على كود المشروع ويرجع النتيجة.', 6)
+on conflict (id) do nothing;
+
+-- ---------- بذرة الغرف ----------
+insert into public.projects (id, name, description, goal, rules, status, sort_order) values
+  ('general', 'المجلس العام',
+   'نقاش عام مع الفريق كله، لا يخص مشروعًا بعينه.',
+   'تنسيق الفريق واتخاذ القرارات العامة وتوزيع الشغل على الغرف.',
+   'اكتب مرة واحدة وكل عضو يرد من تخصصه. لا تنفيذ خارجي قبل اعتماد Ali.',
+   'نشط', 1),
+  ('scholarship-radar', 'رادار المنح',
+   'أداة عربية لتنظيم المنح الدراسية الموثقة بالمصدر الرسمي وتتبع خطوات التقديم.',
+   'إصلاحات تجربة الاستخدام أولًا، ثم نمو وتسويق مسؤول خطوة خطوة.',
+   'أداة تنظيم وتنبيهات لا ضمان قبول. معلومة غير منشورة رسميًا تُعلَّم «غير معروفة» ولا تُختلق. لا تعديل على النسخة الحية قبل اعتماد Ali ومراجعة الشكل على الموبايل والكمبيوتر.',
+   'نشط', 2),
+  ('khalleha-ai', 'خلّيها AI',
+   'قناة يوتيوب عن أدوات الذكاء الاصطناعي بتجارب حقيقية لطلاب يتعلمون مهارة تدر دخلًا.',
+   'فيديوهات قصيرة وعملية بصوت Ali المصري، بلا فصحى ثقيلة ولا لهجة خليجية.',
+   'Ali يسجل التعليق الصوتي بنفسه وينشر بنفسه. النصوص مصرية بسيطة، وكل ادعاء عن أداة يُجرَّب فعلًا قبل قوله.',
+   'نشط', 3),
+  ('adrenovazone', 'AdreNovaZone',
+   'قناة Ali الأهم: علم نفس وتطوير ذات بالعربية.',
+   'إطلاق الحلقة الأولى بجودة تليق بها عندما يقرر Ali البدء.',
+   'سكريبت الحلقة الأولى نهائي كما هو، ولا إنتاج قبل قرار Ali بالبدء.',
+   'مؤجل حاليًا', 4),
+  ('freelance', 'العمل الحر والدخل',
+   'Upwork وFiverr وفرص الدخل: كتابة عربية وتعليق صوتي مصري وتلخيص محاضرات.',
+   'دخل حقيقي متدرج بادعاءات صادقة، دون مبالغة في الخبرة أو المهارات.',
+   'لا تقديم على أي وظيفة ولا إرسال لأي عميل قبل موافقة Ali على النص بالضبط. لا تواصل أو دفع خارج المنصات.',
+   'نشط', 5),
+  ('study', 'الدراسة والامتحانات',
+   'مواد علوم وتكنولوجيا الأغذية: مذكرات مرتبة وامتحانات نظرية.',
+   'مذكرات مبكرة لكل مادة، ومراجعة سريعة ليلة الامتحان فقط.',
+   'المذكرة تُبنى على المحاضرة والتسجيل، وAli يعتمد كل جزء بكلمة «اعتمد» قبل دخوله Word. الدراسة أولوية قبل أي مشروع جانبي.',
+   'نشط', 6),
+  ('website-linkedin', 'الموقع الشخصي وLinkedIn',
+   'الموقع الشخصي على GitHub Pages وحضور LinkedIn المهني.',
+   'واجهة صادقة لمهارات AI للشغل الحقيقي من طالب في مصر، تجلب فرصًا دون ادعاءات منفوخة.',
+   'لا ادعاء غير موثق، وكل منشور أو تعديل على الموقع يُراجع قبل خروجه.',
+   'نشط', 7)
+on conflict (id) do nothing;
+
+-- مهام قديمة من نسخة الرادار الأولى بلا غرفة: تنتقل لغرفة الرادار
+update public.tasks set project_id = 'scholarship-radar' where project_id is null;
+
+-- ---------- بذرة رسائل الشات ----------
+insert into public.messages (project_id, sender_type, sender_seat_id, sender_name, body, routing_status)
+select 'general', 'system', null, 'النظام',
+       'أهلًا بك في مقر فريق AI يا Ali. اكتب مرة واحدة هنا وكل عضو يرد عليك من تخصصه. اختار مين يشارك في الرد من الشرائح فوق، أو اعمل منشن @all أو @اسم العضو. المشاريع غرف على جنب، والمجلس العام هو الافتراضي. تنبيه صدق: Muse متصل عبر المحادثة، وبقية الأعضاء بانتظار تفعيل طرق توصيلهم واحدًا واحدًا.',
+       'إعلان نظام'
+where not exists (select 1 from public.messages);
+
+insert into public.messages (project_id, sender_type, sender_seat_id, sender_name, body, routing_status)
+select 'general', 'agent', 'muse', 'Muse',
+       'أنا الرئيس والمنسق هنا. اكتب اللي محتاجه، وأنا أوزعه على الفريق كلٌّ في تخصصه، وأجمع الردود وأعرض عليك القرار. مفيش تنفيذ أو نشر أو إرسال برا قبل ما تقول «اعتمد».',
+       'وصلت'
+where (select count(*) from public.messages) = 1;
+
+insert into public.messages (project_id, sender_type, sender_seat_id, sender_name, body, routing_status)
+select 'scholarship-radar', 'system', null, 'النظام',
+       'دي غرفة رادار المنح. مهامها السبع الحقيقية في قسم المهام، مرتبطة بالغرفة دي بس. لا تعديل على الرادار الحي قبل اعتماد Ali.',
+       'إعلان نظام'
+where not exists (select 1 from public.messages where project_id = 'scholarship-radar');
+
+-- ---------- بذرة المهام ----------
+-- تُزرع كل مهمة فقط إن لم يوجد عنوانها، حتى لا تتكرر عند إعادة التشغيل.
+insert into public.tasks (project_id, title, description, acceptance_criteria, status)
+select v.project_id, v.title, v.description, v.criteria, 'جديدة'
+from (values
+  ('scholarship-radar', 'إصلاح البحث بالعربي في الرادار',
+   'كلمات عربية مثل «زراعة» و«ألمانيا» و«ماجستير» ترجع صفر نتائج بينما البحث بالإنجليزية يعمل. المطلوب تشخيص السبب واقتراح إصلاح يطابق المصطلحات العربية بحقول المنح (المجال والدولة والدرجة) دون كسر البحث الإنجليزي.',
+   'بحث «زراعة» و«ألمانيا» و«ماجستير» يرجع نتائج صحيحة، والبحث بالإنجليزية ما زال يعمل، ولا نتائج وهمية.'),
+  ('scholarship-radar', 'رسالة البروفايل الفاضي بدل توافق 20%',
+   'المستخدم الذي لم يكمل ملفه الدراسي يرى نسبة توافق 20% بلا معنى. المطلوب استبدالها برسالة واضحة: «أكمل ملفك لترى توافقك» مع زر يقوده لإكمال الملف.',
+   'لا نسبة توافق تظهر قبل إكمال الحد الأدنى من الملف، والرسالة مفهومة من أول قراءة على الموبايل والكمبيوتر.'),
+  ('scholarship-radar', 'قائمة انتظار بالإيميل لمن لا يملك كود دعوة',
+   'الرادار الآن بالدعوات فقط، ومن لا يملك كودًا يشعر أن الباب مغلق. المطلوب نموذج بسيط يترك فيه الزائر إيميله لقائمة الانتظار مع رسالة تأكيد واضحة، دون أي وعد بموعد.',
+   'النموذج يعمل، يرفض الإيميلات غير الصالحة، لا يكرر نفس الإيميل، ونصه لا يعد بشيء غير مؤكد.'),
+  ('scholarship-radar', 'تدفق «خصص ملفك الدراسي» ثم ترشيح المناسب فقط',
+   'صفحة أو تبويب مستقل يكمل فيه الطالب ملفه الدراسي أولًا، وبعدها يرشح له الرادار المنح المناسبة لملفه فقط بدل عرض الكل. هذا هو التعديل الأكبر في ملاحظات التجربة.',
+   'تدفق واضح من خطوات قصيرة، الترشيحات تتغير فعليًا بحسب الملف، ومن لا يناسبه شيء يرى تفسيرًا صادقًا لا صفحة فارغة.'),
+  ('scholarship-radar', 'تبويب لكل نوع منحة وصفحة رئيسية مختصرة',
+   'تنظيم المنح في تبويبات بحسب النوع واختصار الصفحة الرئيسية حتى يصل الزائر لما يهمه بسرعة، مع بقاء شكل الموبايل بنفس ترتيب الكمبيوتر.',
+   'الوصول لأي نوع منحة في نقرتين على الأكثر، والصفحة الرئيسية أقصر دون فقدان أي معلومة مهمة.'),
+  ('scholarship-radar', 'مقارنة التمويل بالعربي وصفحة «من نحن»',
+   'سطور التمويل في صفحة المقارنة تظهر بالإنجليزية ويجب تعريبها، مع صفحة «من نحن» قصيرة تحكي قصة الرادار بصدق: أداة تنظيم وتنبيهات بمصادر رسمية، لا وعود قبول.',
+   'لا نص إنجليزي في مقارنة التمويل، وصفحة «من نحن» قصيرة وصادقة بلا ادعاءات مضمونة.'),
+  ('scholarship-radar', 'خطة تسويق الرادار',
+   'خطة عملية لجلب أول مستخدمين حقيقيين للرادار بعد إصلاحات التجربة، بلا ميزانية إعلانات، وبوعود صادقة لا تتجاوز ما يقدمه المنتج فعلًا.',
+   'قنوات محددة ورسائل جاهزة وجدول أسبوعي قابل للتنفيذ بطاقة طالب، ومؤشر نجاح واحد واضح لكل قناة.'),
+  ('khalleha-ai', 'فيديو 2 لقناة خلّيها AI (مهمة مقترحة)',
+   'موضوعه المخطط: ChatGPT للمذاكرة بطرق عملية للطالب. المطلوب سكريبت مصري بسيط وتصور بصري وعنوان ووصف، وAli يسجل بصوته وينشر بنفسه.',
+   'سكريبت جاهز للتسجيل بصوت Ali، كل طريقة مجربة فعلًا، وعنوان ووصف وصورة مصغرة مقترحة.'),
+  ('adrenovazone', 'الحلقة الأولى AdreNovaZone (مهمة مقترحة)',
+   'السكريبت نهائي كما هو (نحو 18–20 دقيقة). عندما يقرر Ali البدء نتفق على تحسينات الجودة والإنتاج دون تغيير جوهر الحلقة.',
+   'خطة إنتاج متفق عليها مع Ali، والسكريبت يبقى كما اعتمده.'),
+  ('freelance', 'مراجعة جيجز Fiverr وتجهيز عينات أصلية (مهمة مقترحة)',
+   'مسودات جيجز جاهزة وغير منشورة. المطلوب مراجعتها مع Ali وتجهيز عينات أصلية من صنع الإنسان قبل أي نشر، بادعاءات صادقة فقط.',
+   'كل جيج مراجع مع Ali، عينات أصلية جاهزة، ولا نشر قبل موافقته الصريحة.'),
+  ('study', 'مذكرات المواد النظرية مبكرًا (مهمة مقترحة)',
+   'تجهيز مذكرات المواد النظرية على مهل، مادة مادة، حتى تبقى ليلة الامتحان مراجعة سريعة فقط.',
+   'مذكرة كل مادة معتمدة من Ali جزءًا جزءًا قبل دخولها Word، وخطة توزيع جهد لا تفتح جبهات جانبية.')
+) as v(project_id, title, description, criteria)
+where not exists (select 1 from public.tasks t where t.title = v.title);
+
+insert into public.activity_log (project_id, actor, action, details)
+select 'general', 'Muse', 'إنشاء المقر',
+       'بُني مقر فريق AI العام: شات جماعي هو القلب، والمشاريع غرف داخله، وكل الكراسي أولًا ثم التوصيل واحدًا واحدًا. لا تنفيذ خارجي قبل اعتماد Ali.'
+where not exists (select 1 from public.activity_log);
