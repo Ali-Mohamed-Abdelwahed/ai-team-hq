@@ -532,6 +532,7 @@
     invokeGeminiDispatch: function () {
       return Promise.resolve({ skipped: "local-mode" });
     },
+    stopAgentSessions: function () { return Promise.resolve(0); },
     reset: function () {
       localStorage.removeItem(LS_KEY);
       localStorage.removeItem(LS_KEY_V1);
@@ -912,6 +913,12 @@
           return res.data || {};
         });
       },
+      stopAgentSessions: function (roomId) {
+        return rows(client.from("agent_sessions")
+          .update({ status: "stopped" })
+          .eq("project_id", roomId).eq("status", "active").select())
+          .then(function (rs) { return rs.length; });
+      },
       reset: function () {
         return Promise.reject(new Error("إعادة التعيين متاحة في الوضع المحلي التجريبي فقط، لا تمس بيانات Supabase."));
       }
@@ -926,7 +933,7 @@
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion",
       "listDiscussionReplies", "createDiscussionReply", "subscribeMessages",
-      "listDeliveries", "subscribeDeliveries", "invokeGeminiDispatch", "reset"];
+      "listDeliveries", "subscribeDeliveries", "invokeGeminiDispatch", "stopAgentSessions", "reset"];
     var store = { mode: "unavailable", modeLabel: message };
     methods.forEach(function (m) {
       store[m] = function () { return Promise.reject(new Error(message)); };
