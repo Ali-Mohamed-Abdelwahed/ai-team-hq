@@ -575,3 +575,11 @@ main{padding-top:8px;padding-bottom:8px}
 .composer{padding:8px 12px 10px;gap:6px}
 .composer textarea{min-height:44px;max-height:120px;padding:9px 12px}
 .recipients-preview{font-size:12px}
+
+.typing-indicator{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;color:var(--muted);font-size:13px}
+.typing-who{display:inline-flex;align-items:center;gap:6px}
+.typing-dots{display:inline-flex;gap:4px}
+.typing-dots i{width:6px;height:6px;border-radius:50%;background:#a78bfa;opacity:.35;animation:typingPulse 1.2s infinite}
+.typing-dots i:nth-child(2){animation-delay:.2s}
+.typing-dots i:nth-child(3){animation-delay:.4s}
+@keyframes typingPulse{0%,100%{opacity:.3;transform:translateY(0)}50%{opacity:1;transform:translateY(-2px)}}

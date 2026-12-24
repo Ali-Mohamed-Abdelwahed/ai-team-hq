@@ -1191,6 +1191,24 @@
       box.innerHTML = '<div class="msg msg-system"><div class="msg-body">الغرفة دي فاضية لسه. اكتب أول رسالة تحت واختار مين يرد.</div></div>';
       return;
     }
+    var roomMsgIds = {};
+    msgs.forEach(function (m) { roomMsgIds[m.id] = true; });
+    var workingSeats = [];
+    state.deliveries.forEach(function (d) {
+      if (!roomMsgIds[d.messageId]) return;
+      if (d.status !== "processing" && d.status !== "pending" && d.status !== "notified") return;
+      if (workingSeats.indexOf(d.seatId) === -1) workingSeats.push(d.seatId);
+    });
+    var typingHtml = workingSeats.length
+      ? '<div class="typing-indicator" aria-live="polite">' +
+        workingSeats.map(function (id) {
+          var seat = seatById(id);
+          return '<span class="typing-who"><span class="delivery-dot" style="background:' +
+            esc(seat ? seat.color : "#888") + '"></span>' +
+            esc(seat ? seat.name : id) + ' بيشتغل دلوقتي</span>';
+        }).join("") +
+        '<span class="typing-dots"><i></i><i></i><i></i></span></div>'
+      : "";
     box.innerHTML = msgs.map(function (m) {
       var seat = m.senderType === "agent" ? seatById(m.senderId) : null;
       var color = m.senderType === "ali" ? "#93c5fd"
@@ -1215,7 +1233,7 @@
           ? '<button type="button" class="packet-link" data-packet-msg="' + esc(m.id) + '">حزمة تسليم</button>'
           : "") +
         "</div></article>";
-    }).join("");
+    }).join("") + typingHtml;
     box.scrollTop = scrollBottom ? box.scrollHeight : prevTop;
   }
 
