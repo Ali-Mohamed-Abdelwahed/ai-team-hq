@@ -31,7 +31,7 @@
   var METHODS = window.HQ_METHODS || {};
   var state = {
     seats: [], projects: [], messages: [], deliveries: [], tasks: [], responses: [], activity: [],
-    discussions: [], discussionReplies: [],
+    discussions: [], discussionReplies: [], roomMemory: [],
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
     responseRoomFilter: "الكل", logRoomFilter: "الكل"
@@ -259,9 +259,9 @@
     closeMentionMenu();
     state.seats = []; state.projects = []; state.messages = []; state.deliveries = [];
     state.tasks = []; state.responses = []; state.activity = [];
-    state.discussions = []; state.discussionReplies = [];
+    state.discussions = []; state.discussionReplies = []; state.roomMemory = [];
     state.roomId = "general"; state.tab = null;
-    ["team", "tasks", "responses", "log"].forEach(function (name) {
+    ["team", "tasks", "memory", "responses", "log"].forEach(function (name) {
       $("tab-" + name).hidden = true;
     });
     document.querySelectorAll(".support-tabs [data-tab]").forEach(function (b) {
@@ -1407,6 +1407,72 @@
     }).join("");
   }
 
+  // ---------- ذاكرة الغرفة الموثقة ----------
+  // مقترحات الأعضاء أولًا باعتماد/رفض Ali، ثم المعتمد مجمعًا بالنوع.
+  // المعتمد وحده يدخل سياق صحيان الأعضاء؛ المرفوض يبقى سجلًا مخفيًا.
+  var MEMORY_KINDS = {
+    decision: { label: "قرار", group: "قرارات معتمدة" },
+    fact: { label: "حقيقة", group: "حقائق معتمدة" },
+    open_question: { label: "سؤال مفتوح", group: "أسئلة مفتوحة" }
+  };
+  function memoryItemHtml(m, actions) {
+    var kind = MEMORY_KINDS[m.kind] || { label: m.kind };
+    var proposer = m.proposedBy === "ali" ? "Ali"
+      : (seatById(m.proposedBy) ? seatById(m.proposedBy).name : (m.proposedBy || ""));
+    return '<article class="memory-item' + (m.status === "proposed" ? " is-proposed" : "") +
+      '" data-memory="' + esc(m.id) + '">' +
+      '<div class="memory-head"><span class="chip mem-' + esc(m.kind) + '">' + esc(kind.label) + "</span>" +
+      (m.status === "proposed" ? '<span class="chip resp-new">بانتظار اعتمادك</span>' : "") + "</div>" +
+      '<p class="memory-body">' + esc(m.body) + "</p>" +
+      '<p class="memory-meta">' +
+      (proposer ? "اقترحه " + esc(proposer) + " · " : "") + esc(fmtDate(m.createdAt)) +
+      (m.sourceMessageId ? " · من رسالة في الغرفة" : "") + "</p>" +
+      actions + "</article>";
+  }
+  function renderMemory() {
+    var room = currentRoom();
+    var nameEl = $("memoryRoomName");
+    if (nameEl) nameEl.textContent = room ? "«" + room.name + "»" : "الغرفة الحالية";
+    var items = (state.roomMemory || []).filter(function (m) { return m.roomId === state.roomId; });
+    var proposed = items.filter(function (m) { return m.status === "proposed"; });
+    var badge = $("memoryBadge");
+    if (badge) {
+      badge.hidden = proposed.length === 0;
+      badge.textContent = proposed.length;
+    }
+    var box = $("memoryList");
+    if (!box) return;
+    var approved = items.filter(function (m) { return m.status === "approved"; });
+    if (!proposed.length && !approved.length) {
+      box.innerHTML = '<p class="empty">لا ذاكرة معتمدة ولا مقترحات في الغرفة دي بعد. ضيف عنصر بنفسك فوق، أو سيب الأعضاء يقترحوا بعد جلساتهم واعتمد اللي يستاهل يفضل.</p>';
+      return;
+    }
+    var html = "";
+    if (proposed.length) {
+      html += '<h3 class="memory-group-title">مقترحات بانتظار اعتمادك (' + proposed.length + ")</h3>" +
+        proposed.map(function (m) {
+          return memoryItemHtml(m,
+            '<div class="memory-actions">' +
+            '<button type="button" class="btn btn-ok btn-small" data-mem-act="approve">اعتماد</button>' +
+            '<button type="button" class="btn btn-bad btn-small" data-mem-act="reject">رفض</button>' +
+            "</div>");
+        }).join("");
+    }
+    ["decision", "fact", "open_question"].forEach(function (kind) {
+      var group = approved.filter(function (m) { return m.kind === kind; });
+      if (!group.length) return;
+      html += '<h3 class="memory-group-title">' + esc(MEMORY_KINDS[kind].group) +
+        " (" + group.length + ")</h3>" +
+        group.map(function (m) {
+          return memoryItemHtml(m,
+            '<div class="memory-actions">' +
+            '<button type="button" class="btn btn-ghost-light btn-small" data-mem-act="delete">حذف من الذاكرة</button>' +
+            "</div>");
+        }).join("");
+    });
+    box.innerHTML = html;
+  }
+
   function renderSelects() {
     $("addTaskRoom").innerHTML = roomOptions($("addTaskRoom").value || state.roomId, false);
     $("addTaskAssignee").innerHTML = seatOptions($("addTaskAssignee").value, true);
@@ -1434,6 +1500,7 @@
     renderSeats();
     renderTaskFilters();
     renderTasks();
+    renderMemory();
     renderResponses();
     renderLog();
     renderSelects();
@@ -1445,7 +1512,7 @@
       store.listSeats(), store.listProjects(), store.listMessages(),
       store.listTasks(), store.listResponses(), store.listActivity(),
       store.listDiscussions(), store.listDiscussionReplies(),
-      store.listDeliveries()
+      store.listDeliveries(), store.listRoomMemory()
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
@@ -1466,6 +1533,7 @@
       state.discussions = parts[6] || [];
       state.discussionReplies = parts[7] || [];
       state.deliveries = mergeDeliveryLists(parts[8] || [], state.deliveries);
+      state.roomMemory = parts[9] || [];
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -1614,6 +1682,20 @@
         }
       });
       if (deliveriesCleanup) liveCleanups.push(deliveriesCleanup);
+      if (typeof store.subscribeRoomMemory === "function") {
+        var memoryCleanup = store.subscribeRoomMemory(function (event) {
+          if (!liveStarted) return;
+          if (event.type === "DELETE") {
+            state.roomMemory = (state.roomMemory || []).filter(function (m) { return m.id !== event.oldId; });
+          } else if (event.row) {
+            var rest = (state.roomMemory || []).filter(function (m) { return m.id !== event.row.id; });
+            rest.unshift(event.row);
+            state.roomMemory = rest;
+          } else return;
+          renderMemory();
+        });
+        if (memoryCleanup) liveCleanups.push(memoryCleanup);
+      }
     } catch (e) {
       liveCleanups = [];
     }
@@ -2009,7 +2091,7 @@
     document.querySelectorAll(".support-tabs [data-tab]").forEach(function (b) {
       b.setAttribute("aria-selected", "false");
     });
-    ["team", "tasks", "responses", "log"].forEach(function (name) {
+    ["team", "tasks", "memory", "responses", "log"].forEach(function (name) {
       $("tab-" + name).hidden = true;
     });
   }
@@ -2286,10 +2368,16 @@
       document.querySelectorAll(".support-tabs [data-tab]").forEach(function (b) {
         b.setAttribute("aria-selected", opening && b === btn ? "true" : "false");
       });
-      ["team", "tasks", "responses", "log"].forEach(function (name) {
+      ["team", "tasks", "memory", "responses", "log"].forEach(function (name) {
         $("tab-" + name).hidden = !(opening && name === tab);
       });
       // الدرج ثابت فوق الشات، فلا تمرير للصفحة عند فتحه.
+      if (opening && tab === "memory") {
+        store.listRoomMemory().then(function (items) {
+          state.roomMemory = items || [];
+          renderMemory();
+        }).catch(function () { renderMemory(); });
+      }
     });
   });
 
@@ -2463,6 +2551,145 @@
         })
         .then(function () { return refresh(false); });
     }
+  });
+
+
+  // ---------- أحداث ذاكرة الغرفة ----------
+  $("addMemoryForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var kind = $("addMemoryKind").value;
+    var body = $("addMemoryBody").value.trim();
+    if (!body) return;
+    store.addRoomMemory({
+      roomId: state.roomId, kind: kind, body: body.slice(0, 1000),
+      sourceMessageId: "", status: "approved", proposedBy: "ali"
+    }).then(function () {
+      return store.logActivity("Ali", "ذاكرة غرفة",
+        "ضيف عنصرًا معتمدًا لذاكرة الغرفة: «" + body.slice(0, 120) + "».", state.roomId);
+    }).then(function () {
+      e.target.reset();
+      return refresh(false);
+    }).catch(function (err) { showAppError(err); });
+  });
+
+  $("memoryList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-mem-act]");
+    if (!btn) return;
+    var card = btn.closest("[data-memory]");
+    if (!card) return;
+    var id = card.getAttribute("data-memory");
+    var item = (state.roomMemory || []).filter(function (m) { return m.id === id; })[0];
+    if (!item) return;
+    var act = btn.getAttribute("data-mem-act");
+    if (act === "delete") {
+      if (!window.confirm("حذف العنصر ده من ذاكرة الغرفة نهائيًا؟ الأعضاء مش هيشوفوه في صحوتهم الجاية.")) return;
+      store.deleteRoomMemory(id).then(function () {
+        return store.logActivity("Ali", "ذاكرة غرفة",
+          "حذف عنصرًا من ذاكرة الغرفة: «" + item.body.slice(0, 120) + "».", item.roomId);
+      }).then(function () { return refresh(false); })
+        .catch(function (err) { showAppError(err); });
+      return;
+    }
+    if (act !== "approve" && act !== "reject") return;
+    var approved = act === "approve";
+    store.updateRoomMemoryStatus(id, approved ? "approved" : "rejected").then(function () {
+      return store.logActivity("Ali", "ذاكرة غرفة",
+        (approved ? "اعتمد" : "رفض") + " مقترح ذاكرة: «" + item.body.slice(0, 120) + "».",
+        item.roomId);
+    }).then(function () { return refresh(false); })
+      .catch(function (err) { showAppError(err); });
+  });
+
+  // ---------- طلب تقرير المحادثة اليدوي ----------
+  // لا ملخص تلقائي عند انتهاء جلسات الأعضاء (قرار Ali 2026-12-24):
+  // التقرير يبدأ من الزر ده بس، رسالة Ali بمنشن @Muse وأول سطر آلي
+  // يقرأه الجسر فيجلب رسائل المدة المطلوبة لسياق Muse.
+  var reportPresetHours = 24;
+  function paintReportPresets() {
+    document.querySelectorAll(".report-preset").forEach(function (b) {
+      b.classList.toggle("is-selected",
+        Number(b.getAttribute("data-hours")) === reportPresetHours);
+    });
+  }
+  function reportRangeLabel(hours) {
+    if (hours === 1) return "آخر ساعة";
+    if (hours < 24) return "آخر " + hours + " ساعات";
+    if (hours % 24 === 0) {
+      var days = hours / 24;
+      return days === 1 ? "آخر 24 ساعة" : "آخر " + days + " أيام";
+    }
+    return "آخر " + Math.floor(hours / 24) + " أيام و" + (hours % 24) + " ساعات";
+  }
+  $("reportBtn").addEventListener("click", function () {
+    reportPresetHours = 24;
+    $("reportDays").value = "";
+    $("reportHours").value = "";
+    $("reportError").hidden = true;
+    paintReportPresets();
+    var dlg = $("reportDialog");
+    if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
+    else dlg.setAttribute("open", "");
+  });
+  document.querySelectorAll(".report-preset").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      reportPresetHours = Number(btn.getAttribute("data-hours"));
+      $("reportDays").value = "";
+      $("reportHours").value = "";
+      $("reportError").hidden = true;
+      paintReportPresets();
+    });
+  });
+  ["reportDays", "reportHours"].forEach(function (id) {
+    $(id).addEventListener("input", function () {
+      if ($("reportDays").value !== "" || $("reportHours").value !== "") {
+        reportPresetHours = null;
+        paintReportPresets();
+      }
+    });
+  });
+  $("reportCancelBtn").addEventListener("click", function () {
+    var dlg = $("reportDialog");
+    if (typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+  });
+  $("reportForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var days = Math.floor(Number($("reportDays").value) || 0);
+    var extraHours = Math.floor(Number($("reportHours").value) || 0);
+    var totalHours = reportPresetHours != null
+      ? reportPresetHours
+      : days * 24 + extraHours;
+    var scopeEl = document.querySelector('input[name="scope"]:checked');
+    var scope = scopeEl && scopeEl.value === "all" ? "all" : "room";
+    var errorEl = $("reportError");
+    if (!totalHours || totalHours <= 0 || totalHours > 720) {
+      errorEl.textContent = "اختار مدة أكبر من صفر ولحد 30 يوم (720 ساعة) بالكتير.";
+      errorEl.hidden = false;
+      return;
+    }
+    errorEl.hidden = true;
+    var room = currentRoom();
+    var label = reportRangeLabel(totalHours);
+    var body = "[طلب تقرير] hours=" + totalHours + " scope=" + scope + "\n" +
+      "@Muse اعمل لي تقرير عن محادثة " + label + " " +
+      (scope === "all" ? "في كل الغرف" : "في الغرفة دي" + (room ? " («" + room.name + "»)" : "")) +
+      ": إيه اللي اتقال، وإيه اللي اتقرر، وإيه اللي لسه مفتوح.";
+    var dlg = $("reportDialog");
+    if (typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+    // نفس مسار إرسال الشات: رسالة Ali بمستلم Muse، فشريحة التسليم
+    // وصحيان الجسر يشتغلوا زي أي منشن، والجسر يجلب رسائل المدة.
+    store.createMessage({
+      roomId: state.roomId, senderType: "ali", senderId: "ali", senderName: "Ali",
+      body: body, recipients: ["muse"], mentions: ["Muse"],
+      routingStatus: "اتسجلت في الغرفة"
+    }).then(function () {
+      return store.logActivity("Ali", "طلب تقرير",
+        "طلب تقريرًا عن محادثة " + label + " " +
+        (scope === "all" ? "في كل الغرف." : "في «" + (room ? room.name : state.roomId) + "»."),
+        state.roomId);
+    }).then(function () { return refresh(true); })
+      .catch(function (err) { showAppError(err); });
   });
 
   $("resetBtn").addEventListener("click", function () {

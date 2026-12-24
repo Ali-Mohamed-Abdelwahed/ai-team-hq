@@ -124,6 +124,7 @@
   <nav class="support-tabs" role="tablist" aria-label="أقسام مساندة">
     <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
     <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام</button>
+    <button type="button" role="tab" data-tab="memory" aria-selected="false">ذاكرة الغرفة <span class="tab-badge" id="memoryBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="responses" aria-selected="false">الردود والاعتماد <span class="tab-badge" id="pendingBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
   </nav>
@@ -199,6 +200,7 @@
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
+        <button class="btn btn-report" id="reportBtn" type="button">طلب تقرير عن المحادثة السابقة</button>
         <div class="packet-box" id="messagePacketBox" hidden>
           <label>حزمة التسليم الجاهزة
             <textarea id="messagePacketText" rows="10" readonly></textarea>
@@ -313,6 +315,33 @@
     <div class="responses-list" id="responsesList"></div>
   </section>
 
+  <section id="tab-memory" class="support-panel" hidden>
+    <div class="section-head">
+      <h2>ذاكرة الغرفة</h2>
+      <p>قرارات وحقائق وأسئلة مفتوحة موثقة بمصدرها في <b id="memoryRoomName">الغرفة الحالية</b>. الأعضاء يقترحون، وانت وحدك تعتمد أو ترفض، والمعتمد بس هو اللي يوصل كل عضو لما يصحى فما يكررش قرار محسوم ولا يناقضه.</p>
+    </div>
+
+    <form id="addMemoryForm" class="card form-card">
+      <h3>ضيف عنصر بنفسك</h3>
+      <div class="form-row">
+        <label>النوع
+          <select name="kind" id="addMemoryKind">
+            <option value="decision">قرار</option>
+            <option value="fact">حقيقة</option>
+            <option value="open_question">سؤال مفتوح</option>
+          </select>
+        </label>
+      </div>
+      <label>النص
+        <textarea name="body" id="addMemoryBody" rows="2" maxlength="1000" required placeholder="مثال: اتفقنا إن wake-up بالمنشن بس دلوقتي، والمناقشة الحرة مؤجلة."></textarea>
+      </label>
+      <button class="btn btn-accent" type="submit">ضيف كمعتمد</button>
+      <span class="hint">إضافتك انت معتمدة فورًا وتوصل الأعضاء في صحوتهم الجاية.</span>
+    </form>
+
+    <div class="memory-list" id="memoryList"></div>
+  </section>
+
   <section id="tab-log" class="support-panel" hidden>
     <div class="section-head">
       <h2>سجل القرارات والنشاط</h2>
@@ -337,6 +366,39 @@
   <p id="footerNote">مقر فريق AI · ويب منفصل يملكه Ali</p>
 </footer>
 
+
+<!-- طلب تقرير يدوي عن المحادثة السابقة: لا ملخص تلقائي أبدًا -->
+<dialog id="reportDialog" aria-labelledby="reportDialogTitle">
+  <form id="reportForm" method="dialog" novalidate>
+    <h2 id="reportDialogTitle">طلب تقرير عن المحادثة السابقة</h2>
+    <p class="hint">اختار المدة والنطاق، وMuse هيكتب التقرير هنا في الغرفة: إيه اللي اتقال، وإيه اللي اتقرر، وإيه اللي لسه مفتوح.</p>
+    <div class="report-presets" role="group" aria-label="مدد جاهزة">
+      <button type="button" class="btn btn-ghost-light btn-small report-preset" data-hours="1">آخر ساعة</button>
+      <button type="button" class="btn btn-ghost-light btn-small report-preset" data-hours="6">آخر 6 ساعات</button>
+      <button type="button" class="btn btn-ghost-light btn-small report-preset" data-hours="24">آخر 24 ساعة</button>
+      <button type="button" class="btn btn-ghost-light btn-small report-preset" data-hours="72">آخر 3 أيام</button>
+      <button type="button" class="btn btn-ghost-light btn-small report-preset" data-hours="168">آخر 7 أيام</button>
+    </div>
+    <div class="form-row">
+      <label>أو مدة مخصصة: أيام
+        <input name="days" id="reportDays" type="number" min="0" max="30" step="1" inputmode="numeric" placeholder="0">
+      </label>
+      <label>وساعات
+        <input name="hours" id="reportHours" type="number" min="0" max="720" step="1" inputmode="numeric" placeholder="0">
+      </label>
+    </div>
+    <fieldset class="report-scope">
+      <legend>النطاق</legend>
+      <label class="check-label"><input type="radio" name="scope" value="room" checked> الغرفة الحالية</label>
+      <label class="check-label"><input type="radio" name="scope" value="all"> كل الغرف</label>
+    </fieldset>
+    <p class="login-error" id="reportError" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost-light" type="button" id="reportCancelBtn">إلغاء</button>
+      <button class="btn btn-accent" type="submit" id="reportSubmitBtn">اطلب التقرير</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- إنشاء جلسة نقاش ونقد متبادل -->
 <dialog id="discussionDialog" aria-labelledby="discussionDialogTitle">

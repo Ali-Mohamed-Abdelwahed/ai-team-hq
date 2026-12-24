@@ -255,6 +255,7 @@
       decisions: [],
       discussions: [],
       discussionReplies: [],
+      roomMemory: [],
       activity: [
         {
           id: "act-seed", actor: "Muse", action: "إنشاء المقر", roomId: "general",
@@ -363,6 +364,7 @@
         if (db && db.seats && db.projects && db.messages) {
           if (!Array.isArray(db.discussions)) db.discussions = [];
           if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
+          if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
           migrateInstinctSeats(db);
           if (db.__instinctMigrationChanged) {
             delete db.__instinctMigrationChanged;
@@ -523,6 +525,41 @@
       saveLocal(db);
       return Promise.resolve(reply);
     },
+    // ذاكرة الغرفة الموثقة: مقترحات الأعضاء proposed، واعتماد Ali وحده
+    // يجعلها approved فتدخل سياق الصحيان. إضافات Ali نفسه معتمدة فورًا.
+    listRoomMemory: function (roomId) {
+      var items = loadLocal().roomMemory || [];
+      return Promise.resolve(roomId
+        ? items.filter(function (m) { return m.roomId === roomId; })
+        : items);
+    },
+    addRoomMemory: function (item) {
+      var db = loadLocal();
+      if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
+      item.id = uid("mem");
+      item.createdAt = new Date().toISOString();
+      item.decidedAt = item.status === "approved" ? item.createdAt : null;
+      db.roomMemory.unshift(item);
+      saveLocal(db);
+      return Promise.resolve(item);
+    },
+    updateRoomMemoryStatus: function (id, status) {
+      var db = loadLocal();
+      var m = (db.roomMemory || []).filter(function (x) { return x.id === id; })[0];
+      if (m) {
+        m.status = status;
+        m.decidedAt = status === "proposed" ? null : new Date().toISOString();
+        saveLocal(db);
+      }
+      return Promise.resolve(m || null);
+    },
+    deleteRoomMemory: function (id) {
+      var db = loadLocal();
+      db.roomMemory = (db.roomMemory || []).filter(function (x) { return x.id !== id; });
+      saveLocal(db);
+      return Promise.resolve(true);
+    },
+    subscribeRoomMemory: function () { return null; },
     subscribeMessages: function () {
       // الوضع المحلي التجريبي بلا خادم: لا اشتراك لحظي ولا ادعاء به.
       return null;
@@ -665,6 +702,14 @@
         id: r.id, sessionId: r.session_id, roomId: r.project_id,
         round: r.round, seatId: r.seat_id, body: r.body,
         createdAt: r.created_at, updatedAt: r.updated_at
+      };
+    }
+    function roomMemoryFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, kind: r.kind, body: r.body,
+        sourceMessageId: r.source_message_id || "",
+        status: r.status, proposedBy: r.proposed_by || "",
+        createdAt: r.created_at, decidedAt: r.decided_at || null
       };
     }
     function subscribeTable(table, channelName, fromRow, onEvent, onStatus) {
@@ -881,6 +926,43 @@
         }, { onConflict: "session_id,round,seat_id" }).select())
           .then(discussionReplyFromRow);
       },
+      listRoomMemory: function (roomId) {
+        var query = client.from("room_memory").select("*")
+          .order("created_at", { ascending: false });
+        if (roomId) query = query.eq("project_id", roomId);
+        return rows(query).then(function (rs) {
+          return rs.map(roomMemoryFromRow);
+        }).catch(function (err) {
+          // قبل تشغيل room-memory.sql يغيب الجدول: ذاكرة فارغة والمقر
+          // يشتغل عاديًا، وإضافة عنصر ستظهر خطأها صراحة حتى يُشغَّل.
+          if (/room_memory|42P01|does not exist|schema cache/i.test(String((err && err.message) || err))) return [];
+          throw err;
+        });
+      },
+      addRoomMemory: function (item) {
+        return one(client.from("room_memory").insert({
+          project_id: item.roomId, kind: item.kind, body: item.body,
+          source_message_id: item.sourceMessageId || null,
+          status: item.status || "proposed",
+          proposed_by: item.proposedBy || "",
+          decided_at: item.status === "approved" ? new Date().toISOString() : null
+        }).select()).then(roomMemoryFromRow);
+      },
+      updateRoomMemoryStatus: function (id, status) {
+        return one(client.from("room_memory").update({
+          status: status,
+          decided_at: status === "proposed" ? null : new Date().toISOString()
+        }).eq("id", id).select()).then(roomMemoryFromRow);
+      },
+      deleteRoomMemory: function (id) {
+        return rows(client.from("room_memory").delete().eq("id", id).select())
+          .then(function () { return true; });
+      },
+      subscribeRoomMemory: function (onEvent) {
+        // يحتاج إضافة الجدول لمنشور Realtime (سطر اختياري في SQL)؛
+        // قبلها لا أحداث، والواجهة تعيد التحميل عند فتح التبويب.
+        return subscribeTable("room_memory", "hq-room-memory-live", roomMemoryFromRow, onEvent, null);
+      },
       subscribeMessages: function (onEvent, onStatus) {
         return subscribeTable("messages", "hq-messages-live", messageFromRow, onEvent, onStatus);
       },
@@ -933,6 +1015,8 @@
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion",
       "listDiscussionReplies", "createDiscussionReply", "subscribeMessages",
+      "listRoomMemory", "addRoomMemory", "updateRoomMemoryStatus",
+      "deleteRoomMemory", "subscribeRoomMemory",
       "listDeliveries", "subscribeDeliveries", "invokeGeminiDispatch", "stopAgentSessions", "reset"];
     var store = { mode: "unavailable", modeLabel: message };
     methods.forEach(function (m) {
