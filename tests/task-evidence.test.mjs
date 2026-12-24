@@ -198,6 +198,10 @@ test("UI and store expose raw evidence honestly without dropping chip scrollbar"
   assert.match(app, /data-act="evidence-packet"/);
   assert.match(app, /buildReviewEvidencePacket/);
   assert.match(store, /listTaskEvidence/);
+  // refresh must actually fetch evidence into parts[11]; reading it without
+  // adding listTaskEvidence to Promise.all left the UI permanently disabled.
+  assert.match(app, /store\.listTaskEvidence\s*\? store\.listTaskEvidence\(\)/);
+  assert.match(app, /state\.taskEvidenceAvailable = !!\(parts\[11\] && parts\[11\]\.available\)/);
   assert.match(store, /task_evidence_events/);
   assert.match(store, /appendLocalTaskEvidence/);
   assert.match(css, /\.task-evidence/);
