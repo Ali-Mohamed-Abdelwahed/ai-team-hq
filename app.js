@@ -1804,7 +1804,16 @@
       store.listDeliveries(), store.listRoomMemory(),
       store.getTaskApprovalAvailability
         ? store.getTaskApprovalAvailability().catch(function () { return false; })
-        : Promise.resolve(true)
+        : Promise.resolve(true),
+      store.listTaskEvidence
+        ? store.listTaskEvidence().catch(function (err) {
+            return {
+              available: false,
+              events: [],
+              error: String((err && err.message) || err || "task evidence unavailable")
+            };
+          })
+        : Promise.resolve({ available: false, events: [], error: "task evidence unavailable" })
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
