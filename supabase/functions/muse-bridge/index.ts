@@ -36,6 +36,24 @@
 //   POST { action: "fail", delivery_id, error, seat_id? }
 //     تعليم تسليم pending/processing فاشلًا بسبب آمن مختصر.
 //
+// بوابة اعتماد المهمة الواحدة (supabase/task-approvals.sql):
+//   POST { action: "task_claim", task_id, lease_seconds?, seat_id? }
+//   POST { action: "task_submit", task_id, claim_version,
+//          artifact_ref, artifact_version, result_summary?, seat_id? }
+//   POST { action: "task_review", task_id, decision: "go"|"no_go",
+//          artifact_ref, artifact_version, note?, seat_id? }
+// seat المنفذ/المراجع هو الكرسي الذي طابق سره الطلب، لا أي حقل
+// executor/reviewer يدعيه العميل. RPCs ذرية بقفل صف في Postgres:
+// لا استلام لمهمة تنفيذ قبل اعتماد Ali لنسخة نطاقها الحالية، لا
+// منفذان مع lease سارٍ، لا مراجعة ذاتية، ولا GO لنسخة قديمة.
+// الجسر لا ينفذ أي فعل خارجي بنفسه؛ الاعتماد سجل وبوابة فقط.
+// ملحوظة صدق: Muse وInstinct ١ و٢ يتشاركون MUSE_BRIDGE_SECRET
+// تاريخيًا لأن عامل Muse يدير جسري Gmail، فالسر يميز عائلة
+// الكراسي المسموحة ويمنع سر Antigravity عنها والعكس، لكنه لا
+// يثبت وحده أي حساب Instinct بعينه داخل العائلة. Antigravity له
+// سر منفصل فيُفرض كرسيه وحده. فصل أسرار Instinct لاحقًا يقوّي
+// إثبات المراجع المستقل داخل العائلة نفسها.
+//
 // ذاكرة الغرفة الموثقة: حمولة claim تحمل room_memory — أحدث ٣٠ عنصرًا
 // معتمدًا من Ali في غرفة الرسالة (قرار/حقيقة/سؤال مفتوح، الأقدم فالأحدث)
 // حتى لا يكرر العضو قرارًا محسومًا أو يناقضه. قبل أن يشغّل Ali ملف
@@ -995,6 +1013,191 @@ async function handleMemoryPropose(
   return jsonResponse({ ok: true, project_id: projectId, inserted, skipped });
 }
 
+
+const TASK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TASK_RPC_ERROR_STATUS: Record<string, number> = {
+  task_not_found: 404,
+  seat_not_found: 404,
+  invalid_scope_kind: 400,
+  invalid_workspace_access: 400,
+  workspace_path_required: 400,
+  workspace_access_required: 400,
+  internal_scope_has_execution: 400,
+  expected_result_required: 400,
+  execution_scope_required: 400,
+  artifact_version_required: 400,
+  invalid_review_decision: 400,
+  task_not_approved: 409,
+  task_already_claimed: 409,
+  task_assigned_to_other: 409,
+  task_closed: 409,
+  reviewer_is_executor: 409,
+  reviewer_mismatch: 409,
+  claim_version_mismatch: 409,
+  claim_lease_expired: 409,
+  artifact_missing: 409,
+  review_artifact_version_mismatch: 409,
+};
+
+function taskRpcErrorResponse(err: any, secrets: string[]): Response {
+  const raw = String(err?.message || err?.details || err || "");
+  if (/claim_hq_task|submit_hq_task_artifact|review_hq_task|PGRST202|does not exist|schema cache/i.test(raw)) {
+    return jsonResponse({
+      ok: false,
+      error: "task_approvals_migration_required",
+      detail: "Apply supabase/task-approvals.sql before task claim/submit/review; no task state was changed by the bridge.",
+    }, 503);
+  }
+  const code = Object.keys(TASK_RPC_ERROR_STATUS)
+    .find((candidate) => raw.includes(candidate));
+  if (code) {
+    return jsonResponse({ ok: false, error: code }, TASK_RPC_ERROR_STATUS[code]);
+  }
+  return jsonResponse({
+    ok: false,
+    error: "task_rpc_failed",
+    detail: safeErrorMessage(err, secrets),
+  }, 500);
+}
+
+async function callTaskRpc(
+  admin: any,
+  seat: any,
+  rpcName: string,
+  args: any,
+  secrets: string[],
+): Promise<Response> {
+  if (!admin || typeof admin.rpc !== "function") {
+    return jsonResponse({
+      ok: false,
+      error: "task_approvals_migration_required",
+      detail: "Task approval RPCs are unavailable; no task state was changed by the bridge.",
+    }, 503);
+  }
+  const { data, error } = await admin.rpc(rpcName, args);
+  if (error) return taskRpcErrorResponse(error, secrets);
+  const task = Array.isArray(data) ? data[0] : data;
+  if (!task) {
+    return jsonResponse({ ok: false, error: "task_rpc_empty_result" }, 500);
+  }
+  return jsonResponse({
+    ok: true,
+    seat_id: seat.id,
+    task,
+    approval_gate: {
+      scope_kind: task.scope_kind,
+      scope_version: task.scope_version,
+      approval_status: task.approval_status,
+      approved_scope_version: task.approved_scope_version,
+      workspace_path: task.workspace_path,
+      workspace_access: task.workspace_access,
+      scope_files: task.scope_files,
+      external_actions: task.external_actions,
+      expected_result: task.expected_result,
+      reviewer_seat_id: task.reviewer_seat_id,
+      claim_version: task.claim_version,
+      claim_expires_at: task.claim_expires_at,
+      artifact_ref: task.artifact_ref,
+      artifact_version: task.artifact_version,
+      review_status: task.review_status,
+      rule: "Approved scope version only. Any new folder, wider scope, or extra external step stops execution and needs a new Ali approval; no allow-always.",
+    },
+  });
+}
+
+function validTaskId(body: any): string {
+  const taskId = String(body?.task_id || "").trim();
+  return TASK_UUID_RE.test(taskId) ? taskId : "";
+}
+
+async function handleTaskClaim(
+  admin: any,
+  seat: any,
+  body: any,
+  secrets: string[],
+): Promise<Response> {
+  const taskId = validTaskId(body);
+  if (!taskId) return jsonResponse({ ok: false, error: "task_id_required" }, 400);
+  const leaseRaw = Number(body?.lease_seconds);
+  const leaseSeconds = Number.isFinite(leaseRaw)
+    ? Math.max(60, Math.min(86400, Math.floor(leaseRaw))) : 3600;
+  // p_seat_id من الكرسي الذي طابق سره، لا من executor_seat_id أو
+  // أي ادعاء آخر في جسم الطلب.
+  return callTaskRpc(admin, seat, "claim_hq_task", {
+    p_task_id: taskId,
+    p_seat_id: seat.id,
+    p_lease_seconds: leaseSeconds,
+  }, secrets);
+}
+
+async function handleTaskSubmit(
+  admin: any,
+  seat: any,
+  body: any,
+  secrets: string[],
+): Promise<Response> {
+  const taskId = validTaskId(body);
+  if (!taskId) return jsonResponse({ ok: false, error: "task_id_required" }, 400);
+  const claimVersion = Number(body?.claim_version);
+  const artifactRef = typeof body?.artifact_ref === "string" ? body.artifact_ref.trim() : "";
+  const artifactVersion = typeof body?.artifact_version === "string"
+    ? body.artifact_version.trim() : "";
+  const resultSummary = typeof body?.result_summary === "string"
+    ? body.result_summary.trim() : "";
+  if (!Number.isSafeInteger(claimVersion) || claimVersion < 1 ||
+      !artifactRef || artifactRef.length > 1000 ||
+      !artifactVersion || artifactVersion.length > 500 ||
+      resultSummary.length > 4000) {
+    return jsonResponse({
+      ok: false,
+      error: "invalid_artifact_submission",
+      detail: "claim_version, artifact_ref (1..1000), artifact_version (1..500), and result_summary (<=4000) are required in range.",
+    }, 400);
+  }
+  return callTaskRpc(admin, seat, "submit_hq_task_artifact", {
+    p_task_id: taskId,
+    p_seat_id: seat.id,
+    p_claim_version: claimVersion,
+    p_artifact_ref: artifactRef,
+    p_artifact_version: artifactVersion,
+    p_result_summary: resultSummary,
+  }, secrets);
+}
+
+async function handleTaskReview(
+  admin: any,
+  seat: any,
+  body: any,
+  secrets: string[],
+): Promise<Response> {
+  const taskId = validTaskId(body);
+  if (!taskId) return jsonResponse({ ok: false, error: "task_id_required" }, 400);
+  const decision = String(body?.decision || "").trim();
+  const artifactRef = typeof body?.artifact_ref === "string" ? body.artifact_ref.trim() : "";
+  const artifactVersion = typeof body?.artifact_version === "string"
+    ? body.artifact_version.trim() : "";
+  const note = typeof body?.note === "string" ? body.note.trim() : "";
+  if (!["go", "no_go"].includes(decision) ||
+      !artifactRef || artifactRef.length > 1000 ||
+      !artifactVersion || artifactVersion.length > 500 ||
+      note.length > 2000) {
+    return jsonResponse({
+      ok: false,
+      error: "invalid_task_review",
+      detail: "decision must be go|no_go and artifact_ref/artifact_version must name the exact submitted version.",
+    }, 400);
+  }
+  // المراجع هو كرسي السر المطابق؛ reviewer_seat_id في الجسم لا يُقرأ.
+  return callTaskRpc(admin, seat, "review_hq_task", {
+    p_task_id: taskId,
+    p_reviewer_seat_id: seat.id,
+    p_decision: decision,
+    p_artifact_ref: artifactRef,
+    p_artifact_version: artifactVersion,
+    p_note: note,
+  }, secrets);
+}
+
 export async function handleRequest(req: Request, deps: any = {}): Promise<Response> {
   if (req.method === "OPTIONS") return jsonResponse({ ok: true });
   if (req.method !== "GET" && req.method !== "POST") {
@@ -1042,7 +1245,8 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
   }
 
   if (action !== "claim" && action !== "reply" && action !== "fail" &&
-      action !== "memory_propose") {
+      action !== "memory_propose" && action !== "task_claim" &&
+      action !== "task_submit" && action !== "task_review") {
     return jsonResponse({
       ok: false,
       error: action ? "unknown_action" : "action_required",
@@ -1077,6 +1281,9 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
     if (action === "claim") return await handleClaim(admin, seat, body, deps, secrets);
     if (action === "reply") return await handleReply(admin, seat, body, secrets, env, deps.fetchFn || null);
     if (action === "memory_propose") return await handleMemoryPropose(admin, seat, body, secrets);
+    if (action === "task_claim") return await handleTaskClaim(admin, seat, body, secrets);
+    if (action === "task_submit") return await handleTaskSubmit(admin, seat, body, secrets);
+    if (action === "task_review") return await handleTaskReview(admin, seat, body, secrets);
     return await handleFail(admin, seat, body, secrets);
   } catch (err) {
     return jsonResponse({
