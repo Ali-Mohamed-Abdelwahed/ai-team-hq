@@ -523,6 +523,15 @@
       saveLocal(db);
       return Promise.resolve(reply);
     },
+    subscribeMessages: function () {
+      // الوضع المحلي التجريبي بلا خادم: لا اشتراك لحظي ولا ادعاء به.
+      return null;
+    },
+    listDeliveries: function () { return Promise.resolve([]); },
+    subscribeDeliveries: function () { return null; },
+    invokeGeminiDispatch: function () {
+      return Promise.resolve({ skipped: "local-mode" });
+    },
     reset: function () {
       localStorage.removeItem(LS_KEY);
       localStorage.removeItem(LS_KEY_V1);
@@ -585,6 +594,16 @@
         routingStatus: r.routing_status || "", createdAt: r.created_at
       };
     }
+    function deliveryFromRow(r) {
+      return {
+        id: r.id, messageId: r.message_id, seatId: r.seat_id,
+        status: r.status, adapter: r.adapter || "none",
+        attempts: r.attempts || 0, lastError: r.last_error || "",
+        notifiedAt: r.notified_at || "", repliedAt: r.replied_at || "",
+        replyMessageId: r.reply_message_id || "",
+        createdAt: r.created_at, updatedAt: r.updated_at
+      };
+    }
     function taskFromRow(r) {
       return {
         id: r.id, roomId: r.project_id, title: r.title,
@@ -645,6 +664,36 @@
         id: r.id, sessionId: r.session_id, roomId: r.project_id,
         round: r.round, seatId: r.seat_id, body: r.body,
         createdAt: r.created_at, updatedAt: r.updated_at
+      };
+    }
+    function subscribeTable(table, channelName, fromRow, onEvent, onStatus) {
+      // Realtime على جدول واحد من جداول المقر: أي صف يُسجَّل في قاعدة
+      // البيانات يصل الصفحة فورًا دون تحديث. هذا لا يعني أن الأعضاء
+      // الخارجيين متصلون؛ ردودهم تأتي عبر طرق توصيلهم بعد تفعيلها.
+      // RLS يحكم من يصله الحدث، وanon مسحوب الصلاحيات.
+      if (!client || typeof client.channel !== "function") {
+        if (onStatus) onStatus("CHANNEL_ERROR");
+        return null;
+      }
+      var channel = client.channel(channelName)
+        .on("postgres_changes",
+          { event: "*", schema: "public", table: table },
+          function (payload) {
+            if (!onEvent) return;
+            onEvent({
+              type: payload.eventType || "",
+              row: payload.new && payload.new.id ? fromRow(payload.new) : null,
+              oldId: payload.old && payload.old.id ? payload.old.id : ""
+            });
+          })
+        .subscribe(function (status) {
+          if (onStatus) onStatus(status);
+        });
+      return function unsubscribe() {
+        try {
+          if (typeof client.removeChannel === "function") client.removeChannel(channel);
+          else if (channel && typeof channel.unsubscribe === "function") channel.unsubscribe();
+        } catch (e) { /* إغلاق القناة عند الخروج لا يعطّل الواجهة */ }
       };
     }
     return {
@@ -831,6 +880,38 @@
         }, { onConflict: "session_id,round,seat_id" }).select())
           .then(discussionReplyFromRow);
       },
+      subscribeMessages: function (onEvent, onStatus) {
+        return subscribeTable("messages", "hq-messages-live", messageFromRow, onEvent, onStatus);
+      },
+      listDeliveries: function () {
+        return rows(client.from("message_deliveries").select("*")
+          .order("created_at", { ascending: false }).limit(500)).then(function (rs) {
+          return rs.map(deliveryFromRow);
+        }).catch(function (err) {
+          // قبل إعادة تشغيل schema المحدث قد يغيب الجدول: شرائح التسليم
+          // تختفي فقط، والمقر لا يتعطل.
+          if (/message_deliveries|42P01|does not exist|schema cache/i.test(String((err && err.message) || err))) return [];
+          throw err;
+        });
+      },
+      subscribeDeliveries: function (onEvent, onStatus) {
+        return subscribeTable("message_deliveries", "hq-deliveries-live", deliveryFromRow, onEvent, onStatus);
+      },
+      invokeGeminiDispatch: function (messageId) {
+        // تنبيه Gemini الحقيقي يحدث على الخادم: دالة dispatch-gemini
+        // تحمل مفتاح Gemini في أسرارها، والمتصفح يطلبها فقط بجلسته.
+        // لا مفتاح هنا أبدًا. إن لم تُنشر الدالة بعد يرجع خطأ صريح
+        // وتبقى حالة التسليم كما هي في قاعدة البيانات.
+        if (!client.functions || typeof client.functions.invoke !== "function") {
+          return Promise.reject(new Error("دالة dispatch-gemini غير متاحة في عميل Supabase."));
+        }
+        return client.functions.invoke("dispatch-gemini", {
+          body: { message_id: messageId }
+        }).then(function (res) {
+          if (res.error) throw res.error;
+          return res.data || {};
+        });
+      },
       reset: function () {
         return Promise.reject(new Error("إعادة التعيين متاحة في الوضع المحلي التجريبي فقط، لا تمس بيانات Supabase."));
       }
@@ -844,7 +925,8 @@
       "updateTask", "listResponses", "createResponse", "updateResponse",
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion",
-      "listDiscussionReplies", "createDiscussionReply", "reset"];
+      "listDiscussionReplies", "createDiscussionReply", "subscribeMessages",
+      "listDeliveries", "subscribeDeliveries", "invokeGeminiDispatch", "reset"];
     var store = { mode: "unavailable", modeLabel: message };
     methods.forEach(function (m) {
       store[m] = function () { return Promise.reject(new Error(message)); };

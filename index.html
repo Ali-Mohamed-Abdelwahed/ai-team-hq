@@ -172,16 +172,22 @@
       <div class="messages" id="messages" aria-live="polite"></div>
 
       <div class="composer">
-        <p class="recipients-preview" id="recipientsPreview" role="status"></p>
+        <div class="composer-top">
+          <p class="recipients-preview" id="recipientsPreview" role="status"></p>
+          <span class="live-status" id="liveStatus" role="status" aria-live="polite" hidden></span>
+        </div>
         <form id="composerForm">
           <label class="sr-only" for="composerText">اكتب رسالتك</label>
-          <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... الكل المختار هيرد، أو اعمل @all أو @Gemini لحد معين"></textarea>
+          <div class="composer-input-wrap">
+            <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... أو اكتب @ واختار مين يرد" aria-autocomplete="list" aria-controls="mentionMenu" aria-expanded="false"></textarea>
+            <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="اختر من تريد منشنه" hidden></div>
+          </div>
           <div class="composer-actions">
             <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button">حزمة تسليم من الرسالة</button>
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
-        <p class="composer-hint">الردود تصل عبر طريقة توصيل كل عضو: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وحسابا Instinct كلٌّ على حدة عبر المتصفح/البريد بواسطة Muse. ليست شاتًا لحظيًا موحدًا بعد، ورسائل النظام تقول حالة كل رسالة بصدق.</p>
+        <p class="composer-hint">اكتب @ وستظهر قائمة الأعضاء للاختيار منها. الرسائل المسجلة في المقر تظهر هنا لحظيًا في وضع Supabase، لكن رد كل عضو خارجي ما زال يصل عبر طريقة توصيله بعد تفعيلها: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وحسابا Instinct كلٌّ على حدة عبر المتصفح/البريد بواسطة Muse. رسائل النظام تقول حالة كل رسالة بصدق.</p>
         <div class="packet-box" id="messagePacketBox" hidden>
           <label>حزمة التسليم الجاهزة
             <textarea id="messagePacketText" rows="10" readonly></textarea>

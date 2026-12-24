@@ -13,10 +13,18 @@
   var recoverySessionReady = false;
   var pendingLoginSuccess = "";
   var shownLoginSuccess = "";
+  // حالة البث اللحظي لرسائل المقر (Supabase Realtime + فحص احتياطي)
+  var liveStarted = false;
+  var liveSubscribed = false;
+  var liveCleanups = [];
+  var livePollTimer = null;
+  var livePollInFlight = false;
+  // حالة قائمة المنشن فوق صندوق الكتابة
+  var mentionMenu = { open: false, items: [], active: 0, start: 0, end: 0, query: "" };
   var TASK_STATUSES = window.HQ_TASK_STATUSES;
   var METHODS = window.HQ_METHODS || {};
   var state = {
-    seats: [], projects: [], messages: [], tasks: [], responses: [], activity: [],
+    seats: [], projects: [], messages: [], deliveries: [], tasks: [], responses: [], activity: [],
     discussions: [], discussionReplies: [],
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
@@ -241,7 +249,9 @@
   }
 
   function clearSensitiveState() {
-    state.seats = []; state.projects = []; state.messages = [];
+    stopLiveMessages();
+    closeMentionMenu();
+    state.seats = []; state.projects = []; state.messages = []; state.deliveries = [];
     state.tasks = []; state.responses = []; state.activity = [];
     state.discussions = []; state.discussionReplies = [];
     state.roomId = "general"; state.tab = null;
@@ -263,6 +273,7 @@
   }
 
   function showLogin(message, successMessage) {
+    stopLiveMessages();
     enteredUserId = null;
     appStarted = false;
     document.documentElement.classList.add("auth-locked");
@@ -308,7 +319,9 @@
     if (!appStarted || enteredUserId !== (user && user.id)) {
       enteredUserId = user && user.id;
       appStarted = true;
-      refresh(true);
+      refresh(true).then(function () {
+        if (enteredUserId === (user && user.id) && !recoveryMode) startLiveMessages();
+      });
     }
   }
 
@@ -409,19 +422,46 @@
   }
 
   // ---------- المنشن والمستلمون ----------
+  // تطبيع للمقارنة فقط: أرقام عربية/مشرقية، همزات، ة/ه، ى/ي، تشكيل،
+  // ومسافات/شرطات. هكذا @instinct١ و@انستنكت١ و@Instinct1 كلها تصل
+  // للحساب الصحيح، و@كلود تصل لـ Claude و@ميوس تصل لـ Muse.
+  function normalizeMention(value) {
+    return String(value || "").toLowerCase()
+      .replace(/[٠-٩]/g, function (d) { return String("٠١٢٣٤٥٦٧٨٩".indexOf(d)); })
+      .replace(/[۰-۹]/g, function (d) { return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)); })
+      .replace(/[\u064b-\u0652\u0670\u0640]/g, "")
+      .replace(/[إأآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي")
+      .replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+      .replace(/[\s_-]+/g, "");
+  }
+  var MENTION_ALIASES = {
+    muse: ["ميوس", "موس", "الرئيس"],
+    gemini: ["جيميني", "جمناي", "جيميناي"],
+    chatgpt: ["شات", "تشات", "شاتجيبيتي", "تشاتجيبيتي"],
+    claude: ["كلود", "كلاود"],
+    instinct: ["انستنكت", "انستينكت", "انستنكت١", "انستنكت1", "حسابانستنكت١"],
+    "instinct-2": ["انستنكت٢", "انستنكت2", "انستينكت٢", "حسابانستنكت٢"],
+    antigravity: ["انتيجرافيتي", "انتيغرافيتي", "انتيجرافتي"]
+  };
+  function seatMentionKeys(seat) {
+    var keys = [seat.handle || "", seat.name || ""]
+      .concat(MENTION_ALIASES[seat.id] || []);
+    return keys.map(normalizeMention).filter(Boolean);
+  }
   function parseMentions(text) {
     var tokens = [];
     var re = /@([^\s@،,.!?؟:;()[\]{}"']+)/g;
     var m;
     while ((m = re.exec(text || "")) !== null) tokens.push(m[1]);
     var all = tokens.some(function (t) {
-      return ["all", "الكل", "الجميع", "everyone"].indexOf(t.toLowerCase()) !== -1;
+      return ["all", "الكل", "الجميع", "everyone"].indexOf(normalizeMention(t)) !== -1;
     });
     var mentioned = [];
     tokens.forEach(function (t) {
+      var key = normalizeMention(t);
+      if (!key || key === "all" || key === "الكل" || key === "الجميع" || key === "everyone") return;
       var seat = state.seats.filter(function (s) {
-        return (s.handle || "").toLowerCase() === t.toLowerCase() ||
-          s.name.toLowerCase() === t.toLowerCase();
+        return seatMentionKeys(s).indexOf(key) !== -1;
       })[0];
       if (seat && mentioned.indexOf(seat) === -1) mentioned.push(seat);
     });
@@ -446,6 +486,143 @@
     $("recipientsPreview").innerHTML = names.length
       ? "رسالتك هتوصل لـ: <b>" + esc(names.join("، ")) + "</b>" + esc(how)
       : "مفيش حد مختار يرد دلوقتي. فعّل عضوًا من الشرائح فوق أو اعمل منشن @اسم العضو.";
+  }
+
+  // ---------- قائمة المنشن المنسدلة ----------
+  // كتابة @ عند المؤشر تفتح قائمة فوق صندوق الكتابة: @all وكل عضو
+  // بصورته الملونة واسمه ومنشنه وحالة توصيله الصادقة. الترشيح يعمل
+  // أثناء الكتابة بالعربي أو اللاتيني، والاختيار باللمس/الفأرة أو
+  // الأسهم ثم Enter/Tab، وEsc يغلق. الإدراج يستبدل الجزء المكتوب
+  // بـ @handle ومسافة ويبقي التركيز والمؤشر في مكانهما الصحيح،
+  // فيمكن منشن أكثر من عضو في رسالة واحدة ومعاينة المستلمين تتحدث.
+  function mentionOptions(query) {
+    var q = normalizeMention(query);
+    var options = [{
+      kind: "all", handle: "all", name: "الكل", initialText: "@",
+      color: "#7c3aed", status: "كل المفعّلين من الشرائح",
+      keys: ["all", "الكل", "الجميع", "everyone"].map(normalizeMention)
+    }].concat(state.seats.map(function (seat) {
+      return {
+        kind: "seat", seat: seat, handle: seat.handle || seat.name,
+        name: seat.name, initialText: initial(seat.name), color: seat.color,
+        status: seat.connectionLabel || "", keys: seatMentionKeys(seat)
+      };
+    }));
+    if (!q) return options;
+    return options.map(function (option) {
+      var score = -1;
+      option.keys.forEach(function (key) {
+        if (key === q) score = Math.max(score, 4);
+        else if (key.indexOf(q) === 0) score = Math.max(score, 3);
+        else if (key.indexOf(q) !== -1) score = Math.max(score, 2);
+      });
+      option.score = score;
+      return option;
+    }).filter(function (option) { return option.score >= 0; })
+      .filter(function (option, _i, all) {
+        // مطابقة البداية تتغلب على مطابقة الوسط: @in تعني Instinct
+        // لا Gemini لمجرد أن اسمها يحوي «in» في وسطه.
+        var hasPrefix = all.some(function (o) { return o.score >= 3; });
+        return !hasPrefix || option.score >= 3;
+      })
+      .sort(function (a, b) { return b.score - a.score; });
+  }
+  function mentionTokenAtCaret() {
+    var input = $("composerText");
+    var caret = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+    var before = input.value.slice(0, caret);
+    var match = before.match(/(^|[\s\n(\[\{،,;؛:])@([^\s@،,.!?؟:;()[\]{}"']*)$/);
+    if (!match) return null;
+    var query = match[2] || "";
+    if (query.length > 40) return null;
+    return { query: query, start: caret - query.length - 1, end: caret };
+  }
+  function closeMentionMenu() {
+    mentionMenu.open = false;
+    mentionMenu.items = [];
+    mentionMenu.active = 0;
+    var menu = $("mentionMenu");
+    if (menu) { menu.hidden = true; menu.innerHTML = ""; }
+    var input = $("composerText");
+    if (input) {
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+  function renderMentionMenu() {
+    var menu = $("mentionMenu");
+    var input = $("composerText");
+    if (!mentionMenu.open) { closeMentionMenu(); return; }
+    menu.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    if (!mentionMenu.items.length) {
+      menu.innerHTML = '<p class="mention-empty">لا عضو مطابق لما كتبته. امسح حرفًا أو اختر من الشرائح فوق.</p>';
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    if (mentionMenu.active < 0) mentionMenu.active = mentionMenu.items.length - 1;
+    if (mentionMenu.active >= mentionMenu.items.length) mentionMenu.active = 0;
+    menu.innerHTML = mentionMenu.items.map(function (option, i) {
+      var active = i === mentionMenu.active;
+      return '<button type="button" role="option" id="mention-option-' + i + '"' +
+        ' class="mention-option' + (active ? " is-active" : "") + '"' +
+        ' data-mention-index="' + i + '" aria-selected="' + (active ? "true" : "false") + '">' +
+        '<span class="avatar" style="background:' + esc(option.color) + '" aria-hidden="true">' +
+        esc(option.initialText) + "</span>" +
+        '<span class="mention-main"><span class="mention-name">' + esc(option.name) + "</span>" +
+        '<span class="mention-handle">@' + esc(option.handle) + "</span></span>" +
+        '<span class="mention-status">' + esc(option.status) + "</span></button>";
+    }).join("");
+    input.setAttribute("aria-activedescendant", "mention-option-" + mentionMenu.active);
+    var activeEl = menu.querySelector(".mention-option.is-active");
+    if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: "nearest" });
+  }
+  function updateMentionMenu() {
+    var token = mentionTokenAtCaret();
+    if (!token || !state.seats.length) { closeMentionMenu(); return; }
+    var sameToken = mentionMenu.open && mentionMenu.start === token.start;
+    mentionMenu.open = true;
+    mentionMenu.start = token.start;
+    mentionMenu.end = token.end;
+    mentionMenu.query = token.query;
+    mentionMenu.items = mentionOptions(token.query);
+    if (!sameToken || mentionMenu.active >= mentionMenu.items.length) mentionMenu.active = 0;
+    renderMentionMenu();
+  }
+  function selectMention(index) {
+    var option = mentionMenu.items[index];
+    if (!option) return;
+    var input = $("composerText");
+    var inserted = "@" + option.handle + " ";
+    input.value = input.value.slice(0, mentionMenu.start) + inserted +
+      input.value.slice(mentionMenu.end);
+    var caret = mentionMenu.start + inserted.length;
+    closeMentionMenu();
+    input.focus();
+    try { input.setSelectionRange(caret, caret); } catch (e) { /* المؤشر تحسين لا يعطّل الإدراج */ }
+    renderRecipientsPreview();
+  }
+  function mentionMenuKeydown(e) {
+    if (!mentionMenu.open || e.isComposing) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (mentionMenu.items.length) {
+        mentionMenu.active += e.key === "ArrowDown" ? 1 : -1;
+        renderMentionMenu();
+      }
+      return true;
+    }
+    if ((e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) && mentionMenu.items.length) {
+      e.preventDefault();
+      selectMention(mentionMenu.active);
+      return true;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMentionMenu();
+      return true;
+    }
+    return false;
   }
 
   // ---------- الغرف ----------
@@ -867,6 +1044,56 @@
   function highlightMentions(escaped) {
     return escaped.replace(/@([^\s@،,.!?؟:;()[\]{}"']+)/g, '<span class="mention" dir="ltr">@$1</span>');
   }
+  // شرائح حالة التسليم تحت رسالة Ali: الدليل الوحيد على التنبيه والرد
+  // هو صف message_deliveries، لا مجرد ذكر الاسم في المنشن. عضو غير
+  // موصول يظهر صراحة «غير موصول بعد — لم يصله تنبيه».
+  var DELIVERY_LABELS = {
+    pending: "في الانتظار",
+    notified: "تم التنبيه",
+    processing: "بيرد دلوقتي…",
+    replied: "رد ✓",
+    failed: "فشل",
+    skipped: "اتخطّى",
+    unconnected: "غير موصول بعد — لم يصله تنبيه"
+  };
+  function deliveryChipsHtml(m) {
+    if (m.senderType !== "ali" || !(m.recipients || []).length) return "";
+    var rows = state.deliveries.filter(function (d) { return d.messageId === m.id; });
+    var chips;
+    if (rows.length) {
+      var seatOrder = {};
+      state.seats.forEach(function (seat, i) { seatOrder[seat.id] = i; });
+      chips = rows.slice().sort(function (a, b) {
+        return (seatOrder[a.seatId] == null ? 99 : seatOrder[a.seatId]) -
+          (seatOrder[b.seatId] == null ? 99 : seatOrder[b.seatId]);
+      }).map(function (d) {
+        var seat = seatById(d.seatId);
+        var label = DELIVERY_LABELS[d.status] || d.status;
+        var title = seatLabel(seat) + " — " + label +
+          (d.adapter && d.adapter !== "none" ? " · الطريق: " + d.adapter : "") +
+          (d.status === "failed" && d.lastError ? " · " + d.lastError : "") +
+          (d.attempts ? " · محاولات: " + d.attempts : "");
+        return '<span class="delivery-chip is-' + esc(d.status) + '" title="' + esc(title) + '">' +
+          '<span class="delivery-dot" style="background:' + esc(seat ? seat.color : "#888") + '"></span>' +
+          esc(seat ? seat.name : d.seatId) + ": " + esc(label) + "</span>";
+      });
+    } else if (auth.mode === "local") {
+      // الوضع المحلي بلا طابور خادم: نعرض الحالة الصادقة فقط،
+      // ولا ندّعي صفوف تسليم غير موجودة.
+      chips = (m.recipients || []).map(function (id) {
+        var seat = seatById(id);
+        var label = id === "muse" ? "هيشوفها Muse في المحادثة" : DELIVERY_LABELS.unconnected;
+        var cls = id === "muse" ? "pending" : "unconnected";
+        return '<span class="delivery-chip is-' + cls + '">' +
+          '<span class="delivery-dot" style="background:' + esc(seat ? seat.color : "#888") + '"></span>' +
+          esc(seat ? seat.name : id) + ": " + esc(label) + "</span>";
+      });
+    } else {
+      return "";
+    }
+    return '<div class="delivery-chips" aria-label="حالة تسليم الرسالة لكل مستلم">' +
+      chips.join("") + "</div>";
+  }
   function renderMessages(scrollBottom) {
     var box = $("messages");
     var prevTop = box.scrollTop;
@@ -892,6 +1119,7 @@
         (recipients.length ? '<span class="hint">إلى: ' + esc(recipients.join("، ")) + "</span>" : "") +
         "</div>" +
         '<div class="msg-body">' + highlightMentions(esc(m.body)) + "</div>" +
+        deliveryChipsHtml(m) +
         '<div class="msg-meta"><time>' + esc(fmtDate(m.createdAt)) + "</time>" +
         (m.routingStatus ? '<span class="routing-chip">' + esc(m.routingStatus) + "</span>" : "") +
         (m.senderType === "ali"
@@ -902,43 +1130,25 @@
     box.scrollTop = scrollBottom ? box.scrollHeight : prevTop;
   }
 
-  // رسائل نظام صادقة عن حالة توجيه رسالة Ali، مجمعة بحسب طريقة التوصيل
+  // رسالة نظام واحدة صادقة بعد رسالة Ali: لا ادعاء تنبيه أو وصول
+  // لأي عضو؛ الدليل هو شرائح حالة التسليم تحت الرسالة نفسها، وهي
+  // تتحدث لحظيًا من صفوف message_deliveries على الخادم.
   function routingNotices(recipients) {
-    var groups = { chat: [], api: [], files: [], email: [], browser: [] };
-    recipients.forEach(function (s) {
-      var key = groups[s.method] ? s.method : "browser";
-      if (s.connection === "connected") key = "chat";
-      groups[key].push(s.name);
-    });
-    var notices = [];
-    if (groups.chat.length) {
-      notices.push("وصلت رسالتك إلى " + groups.chat.join(" و") +
-        " هنا في المقر — الرد يظهر في الشات بعد مراجعته في المحادثة.");
-    }
-    if (groups.api.length) {
-      notices.push("في الانتظار لـ " + groups.api.join(" و") +
-        ": التوصيل المباشر يبدأ بعد ربط مفتاح API المجاني على الخادم، وساعتها الرد يظهر هنا مباشرة. لم تُرسل بعد.");
-    }
-    if (groups.files.length) {
-      notices.push("حزمة ملف جاهزة لـ " + groups.files.join(" و") +
-        ": تُسلَّم عبر جسر ملفات Tailscale على كمبيوتر Ali بعد تفعيله، ونتيجته ترجع هنا. لم تُرسل بعد.");
-    }
-    // أعضاء البريد لا يُجمعون في إشعار واحد: لكل حساب، خصوصًا حسابي
-    // Instinct، رسالة توجيه مستقلة باسمه ومنشنه حتى لا تختلط الهويات.
-    recipients.filter(function (seat) {
-      return seat.method === "email" && seat.connection !== "connected";
-    }).forEach(function (seat) {
-      notices.push("ستُرسل بالإيميل إلى " + seatLabel(seat) +
-        " وحده بعد تفعيل بريد حسابه، ورده هيظهر هنا باسمه أول ما يوصل. لم تُرسل بعد في النسخة المحلية.");
-    });
-    if (groups.browser.length) {
-      notices.push("حزمة جاهزة للتسليم إلى " + groups.browser.join(" و") +
-        " عبر المتصفح بواسطة Muse، والرد يرجع هنا بعد وصوله. لم تُرسل بعد في النسخة المحلية.");
-    }
     if (!recipients.length) {
-      notices.push("رسالتك اتسجلت في الغرفة من غير مستلمين، لأن مفيش عضو مفعّل ولا منشن. فعّل عضوًا أو اعمل منشن لو عايز رد.");
+      return ["رسالتك اتسجلت في الغرفة من غير مستلمين، لأن مفيش عضو مفعّل ولا منشن. فعّل عضوًا أو اعمل منشن لو عايز رد."];
     }
-    return notices;
+    var connected = recipients.filter(function (s) { return s.connection === "connected"; });
+    var waiting = recipients.filter(function (s) { return s.connection !== "connected"; });
+    var parts = ["اتسجلت رسالتك واتعملت حالة تسليم لكل مستلم تحتها."];
+    if (connected.length) {
+      parts.push(connected.map(function (s) { return s.name; }).join(" و") +
+        " في طابور التسليم، وحالته تحت الرسالة هي الدليل: في الانتظار، تم التنبيه، بيرد، رد، أو فشل.");
+    }
+    if (waiting.length) {
+      parts.push(waiting.map(function (s) { return s.name; }).join(" و") +
+        " غير موصول بعد، فلم يصله أي تنبيه بهذه الرسالة، ولن يرد عليها حتى يُفعَّل طريقه ويُختبر.");
+    }
+    return [parts.join(" ")];
   }
 
   // ---------- حزم التسليم العامة ----------
@@ -1115,6 +1325,7 @@
     renderDiscussions();
     renderMessages(!!scrollBottom);
     renderRecipientsPreview();
+    if (document.activeElement === $("composerText")) updateMentionMenu();
     renderStats();
     renderSeats();
     renderTaskFilters();
@@ -1125,19 +1336,32 @@
   }
 
   function refresh(scrollBottom) {
+    var refreshStartedAt = Date.now();
     return Promise.all([
       store.listSeats(), store.listProjects(), store.listMessages(),
       store.listTasks(), store.listResponses(), store.listActivity(),
-      store.listDiscussions(), store.listDiscussionReplies()
+      store.listDiscussions(), store.listDiscussionReplies(),
+      store.listDeliveries()
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
-      state.messages = parts[2];
+      // رسالة لحظية وصلت أثناء الجلب لا تضيع لأن قائمة الجلب أقدم منها.
+      var fetchedIds = {};
+      parts[2].forEach(function (m) { fetchedIds[m.id] = true; });
+      var landedDuringFetch = state.messages.filter(function (m) {
+        return !fetchedIds[m.id] &&
+          Date.parse(m.createdAt || "") >= refreshStartedAt - 5000;
+      });
+      state.messages = parts[2].concat(landedDuringFetch).sort(function (a, b) {
+        return String(a.createdAt).localeCompare(String(b.createdAt)) ||
+          String(a.id).localeCompare(String(b.id));
+      });
       state.tasks = parts[3];
       state.responses = parts[4];
       state.activity = parts[5];
       state.discussions = parts[6] || [];
       state.discussionReplies = parts[7] || [];
+      state.deliveries = mergeDeliveryLists(parts[8] || [], state.deliveries);
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -1153,6 +1377,163 @@
       $("modeNote").textContent = "تعذر تحميل البيانات: " + raw;
     });
   }
+
+  // ---------- ظهور الرسائل لحظيًا ----------
+  // اشتراك Realtime على public.messages: أي رد يُسجَّل في قاعدة بيانات
+  // المقر يظهر في غرفته فورًا بلا تحديث صفحة، مع منع التكرار بالمعرّف.
+  // إن انقطعت القناة يبدأ فحص احتياطي كل ١٠ ثوانٍ وفحص عند عودة التاب
+  // للظهور. هذا يجعل رسائل المقر حية فقط؛ لا يعني أن أي عضو خارجي
+  // متصل أو سيرد تلقائيًا، فلكل عضو طريقة توصيله بعد تفعيلها واختبارها.
+  function setLiveStatus(text, reconnecting) {
+    var el = $("liveStatus");
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.classList.toggle("is-reconnecting", !!reconnecting);
+  }
+  function mergeLiveMessages(incoming, deletedId) {
+    var box = $("messages");
+    var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    var byId = {};
+    state.messages.forEach(function (m) { byId[m.id] = m; });
+    var changed = false;
+    var reveal = false;
+    if (deletedId && byId[deletedId]) {
+      state.messages = state.messages.filter(function (m) { return m.id !== deletedId; });
+      changed = true;
+    }
+    (incoming || []).forEach(function (message) {
+      if (!message || !message.id) return;
+      var existing = byId[message.id];
+      if (existing) {
+        if (JSON.stringify(existing) !== JSON.stringify(message)) {
+          state.messages[state.messages.indexOf(existing)] = message;
+          byId[message.id] = message;
+          changed = true;
+        }
+        return;
+      }
+      state.messages.push(message);
+      byId[message.id] = message;
+      changed = true;
+      // رسالة Ali من تاب آخر أو رد جديد في الغرفة الحالية يُظهران آخر
+      // الشات؛ غير ذلك نحافظ على موضع قراءته إن كان يراجع رسائل قديمة.
+      if (message.roomId === state.roomId &&
+          (nearBottom || message.senderType === "ali" || message.senderType === "agent")) {
+        reveal = true;
+      }
+    });
+    if (!changed) return false;
+    state.messages.sort(function (a, b) {
+      return String(a.createdAt).localeCompare(String(b.createdAt)) ||
+        String(a.id).localeCompare(String(b.id));
+    });
+    renderRooms();
+    renderMessages(reveal);
+    return true;
+  }
+  function mergeDeliveryLists(fetched, existing) {
+    var byId = {};
+    (existing || []).forEach(function (d) { byId[d.id] = d; });
+    (fetched || []).forEach(function (d) {
+      var old = byId[d.id];
+      if (!old || String(d.updatedAt || "") >= String(old.updatedAt || "")) byId[d.id] = d;
+    });
+    return Object.keys(byId).map(function (id) { return byId[id]; });
+  }
+  function mergeLiveDeliveries(incoming, deletedId) {
+    var changed = false;
+    if (deletedId && state.deliveries.some(function (d) { return d.id === deletedId; })) {
+      state.deliveries = state.deliveries.filter(function (d) { return d.id !== deletedId; });
+      changed = true;
+    }
+    var before = JSON.stringify(state.deliveries);
+    state.deliveries = mergeDeliveryLists(incoming || [], state.deliveries);
+    if (JSON.stringify(state.deliveries) !== before) changed = true;
+    if (changed) renderMessages(false);
+    return changed;
+  }
+  function pollLiveMessages() {
+    if (!liveStarted || livePollInFlight) return Promise.resolve();
+    livePollInFlight = true;
+    return Promise.all([store.listMessages(), store.listDeliveries()]).then(function (parts) {
+      if (!liveStarted) return;
+      mergeLiveMessages(parts[0], "");
+      mergeLiveDeliveries(parts[1], "");
+    }).catch(function () {
+      if (liveStarted && !liveSubscribed) setLiveStatus("جارٍ إعادة الاتصال…", true);
+    }).then(function () { livePollInFlight = false; });
+  }
+  function startLivePolling() {
+    if (!liveStarted) return;
+    pollLiveMessages();
+    if (!livePollTimer) {
+      livePollTimer = window.setInterval(pollLiveMessages, 10000);
+    }
+  }
+  function stopLivePolling() {
+    if (livePollTimer) window.clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+  function startLiveMessages() {
+    if (auth.mode !== "supabase" || liveStarted || recoveryMode) return;
+    liveStarted = true;
+    liveSubscribed = false;
+    setLiveStatus("جارٍ الاتصال لحظيًا…", true);
+    try {
+      var messagesCleanup = store.subscribeMessages(function (event) {
+        if (!liveStarted) return;
+        if (event.type === "DELETE") mergeLiveMessages([], event.oldId);
+        else if (event.row) mergeLiveMessages([event.row], "");
+      }, function (status) {
+        if (!liveStarted) return;
+        if (status === "SUBSCRIBED") {
+          liveSubscribed = true;
+          stopLivePolling();
+          setLiveStatus("متصل لحظيًا", false);
+          pollLiveMessages(); // سد أي فجوة بين التحميل واكتمال الاشتراك
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          liveSubscribed = false;
+          setLiveStatus("جارٍ إعادة الاتصال…", true);
+          startLivePolling();
+        }
+      });
+      if (messagesCleanup) liveCleanups.push(messagesCleanup);
+      var deliveriesCleanup = store.subscribeDeliveries(function (event) {
+        if (!liveStarted) return;
+        if (event.type === "DELETE") mergeLiveDeliveries([], event.oldId);
+        else if (event.row) mergeLiveDeliveries([event.row], "");
+      }, function (status) {
+        if (!liveStarted) return;
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          startLivePolling();
+        }
+      });
+      if (deliveriesCleanup) liveCleanups.push(deliveriesCleanup);
+    } catch (e) {
+      liveCleanups = [];
+    }
+    if (!liveCleanups.length && liveStarted && !liveSubscribed) {
+      setLiveStatus("جارٍ إعادة الاتصال…", true);
+      startLivePolling();
+    }
+  }
+  function stopLiveMessages() {
+    liveStarted = false;
+    liveSubscribed = false;
+    stopLivePolling();
+    liveCleanups.forEach(function (cleanup) {
+      try { cleanup(); } catch (e) { /* الخروج لا يتعطل على إغلاق القناة */ }
+    });
+    liveCleanups = [];
+    setLiveStatus("", false);
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && liveStarted) {
+      pollLiveMessages();
+      if (!liveSubscribed) startLivePolling();
+    }
+  });
 
   function systemMessage(roomId, body, routingStatus) {
     return store.createMessage({
@@ -1215,8 +1596,41 @@
     chain.then(function () { return refresh(false); });
   });
 
-  $("composerText").addEventListener("input", renderRecipientsPreview);
+  $("composerText").addEventListener("input", function () {
+    renderRecipientsPreview();
+    updateMentionMenu();
+  });
+  $("composerText").addEventListener("click", updateMentionMenu);
+  $("composerText").addEventListener("keyup", function (e) {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(e.key) !== -1) updateMentionMenu();
+  });
+  $("composerText").addEventListener("blur", function () {
+    window.setTimeout(function () {
+      if (document.activeElement !== $("composerText")) closeMentionMenu();
+    }, 150);
+  });
+  $("mentionMenu").addEventListener("mousedown", function (e) {
+    // منع فقدان التركيز حتى يصل النقر ويبقى المؤشر في صندوق الكتابة.
+    if (e.target.closest("[data-mention-index]")) e.preventDefault();
+  });
+  $("mentionMenu").addEventListener("mouseover", function (e) {
+    var option = e.target.closest("[data-mention-index]");
+    if (!option) return;
+    var index = Number(option.getAttribute("data-mention-index"));
+    if (index !== mentionMenu.active) {
+      mentionMenu.active = index;
+      renderMentionMenu();
+    }
+  });
+  $("mentionMenu").addEventListener("click", function (e) {
+    var option = e.target.closest("[data-mention-index]");
+    if (option) selectMention(Number(option.getAttribute("data-mention-index")));
+  });
+  document.addEventListener("click", function (e) {
+    if (mentionMenu.open && !e.target.closest(".composer-input-wrap")) closeMentionMenu();
+  });
   $("composerText").addEventListener("keydown", function (e) {
+    if (mentionMenuKeydown(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       $("composerForm").requestSubmit();
@@ -1230,13 +1644,15 @@
     var info = computeRecipients(text);
     var room = currentRoom();
     var recipientIds = info.recipients.map(function (s) { return s.id; });
-    var mentionNames = info.parsed.mentioned.map(function (s) { return s.name; });
+    var mentionNames = info.parsed.mentioned.map(function (s) { return s.handle || s.name; });
     if (info.parsed.all) mentionNames.unshift("all");
+    var createdMessage = null;
     store.createMessage({
       roomId: state.roomId, senderType: "ali", senderId: "ali", senderName: "Ali",
       body: text, recipients: recipientIds, mentions: mentionNames,
       routingStatus: recipientIds.length ? "اتسجلت في الغرفة" : "بدون مستلمين"
-    }).then(function () {
+    }).then(function (created) {
+      createdMessage = created;
       var chain = Promise.resolve();
       routingNotices(info.recipients).forEach(function (notice) {
         chain = chain.then(function () { return systemMessage(state.roomId, notice, "حالة التوجيه"); });
@@ -1249,7 +1665,27 @@
         state.roomId);
     }).then(function () {
       $("composerText").value = "";
+      closeMentionMenu();
       return refresh(true);
+    }).then(function () {
+      // تنبيه Gemini الحقيقي: فقط إن كان كرسيه موصولًا فعليًا (بعد
+      // نشر الدالة وضبط سرها واختبار القبول). المتصفح يطلب دالة
+      // الخادم بجلسته، والمفتاح لا يغادر أسرار الخادم أبدًا. أي فشل
+      // يظهر في شريحة التسليم وحالة last_error، لا يُخفى ولا يُجمَّل.
+      var gemini = seatById("gemini");
+      if (createdMessage && recipientIds.indexOf("gemini") !== -1 &&
+          gemini && gemini.connection === "connected") {
+        return store.invokeGeminiDispatch(createdMessage.id).then(function () {
+          return pollLiveMessages();
+        }).catch(function (err) {
+          return systemMessage(state.roomId,
+            "تعذر تنبيه Gemini من المتصفح: " +
+            String((err && err.message) || err || "خطأ غير معروف") +
+            ". حالة تسليمه تحت رسالتك هي المرجع، ولم يُدَّعَ أنه تنبّه أو رد.",
+            "حالة التوجيه").then(function () { return refresh(true); });
+        });
+      }
+      return null;
     });
   });
 
