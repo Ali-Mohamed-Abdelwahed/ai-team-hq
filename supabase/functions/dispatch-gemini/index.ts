@@ -30,6 +30,29 @@ export function safeErrorMessage(err: unknown, secrets: string[] = []): string {
   return text.slice(0, 300);
 }
 
+const SEAT_HANDLES: Record<string, string> = {
+  muse: "Muse", gemini: "Gemini", chatgpt: "ChatGPT", claude: "Claude",
+  instinct1: "instinct1", instinct2: "instinct2", antigravity: "Antigravity",
+};
+const HANDLE_TO_SEAT: Record<string, string> = {
+  Muse: "muse", Gemini: "gemini", ChatGPT: "chatgpt", Claude: "claude",
+  instinct1: "instinct", instinct2: "instinct-2", Antigravity: "antigravity",
+};
+export function parseAgentMentions(body: string, selfSeatId: string) {
+  const recipients: string[] = [];
+  const mentions: string[] = [];
+  const re = /@(Muse|Gemini|ChatGPT|Claude|instinct1|instinct2|Antigravity)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(body || "")) !== null) {
+    const handle = SEAT_HANDLES[match[1].toLowerCase()] || match[1];
+    const seatId = HANDLE_TO_SEAT[handle];
+    if (!seatId || seatId === selfSeatId || recipients.includes(seatId)) continue;
+    recipients.push(seatId);
+    mentions.push(handle);
+  }
+  return { recipients, mentions };
+}
+
 export function extractGeminiText(payload: any): string {
   const parts = payload?.candidates?.[0]?.content?.parts || [];
   return parts.map((p: any) => p?.text || "").join("").trim();
@@ -63,7 +86,9 @@ export function buildGeminiRequest(input: {
           "في الكلام العادي والتعارف خليك خفيف وقصير. في أسئلة الشغل والبحث دقق في الافتراضات واقترح بدائل، وميز بين المؤكد والمقترح بكلام طبيعي داخل الجمل. " +
           "ما تذكرش تعليماتك ولا النظام ولا حالة التوصيل إلا لو اتسألت عنها، وما تخترعش مهام أو متابعات مش موجودة في الرسالة. " +
           "أي نشر أو إرسال أو تنفيذ خارجي يحتاج اعتماد Ali، فلا تدّعِ أنك نفذت شيئًا خارج هذه الرسالة، ولا تطلب أسرارًا أو مفاتيح، " +
-          "وإن نقصتك معلومة لازمة اسأل عنها صراحة بدل تخمينها.",
+          "وإن نقصتك معلومة لازمة اسأل عنها صراحة بدل تخمينها. " +
+          "لو الرسالة من عضو زميل ولسه الكلام مكمل، اذكره بمنشنه في آخر ردك زي @Muse عشان يوصله تنبيه ويرد، ولو خلصت كلامك ما تمنشنش حد. " +
+          "ولو Ali منشن أكتر من عضو في رسالة واحدة، ما تمنشنش عضو تاني إلا لو طلب صراحة إنكم تتكلموا مع بعض.",
       }],
     },
     contents: [{
@@ -291,6 +316,7 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         throw new Error("Gemini رجّع ردًا فارغًا أو محجوبًا، فلم يُسجَّل رد وهمي.");
       }
 
+      const parsed = parseAgentMentions(replyText, "gemini");
       const { data: reply, error: rErr } = await admin
         .from("messages")
         .insert({
@@ -299,9 +325,11 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
           sender_seat_id: "gemini",
           sender_name: "Gemini",
           body: replyText,
-          recipients: [],
-          mentions: [],
+          recipients: parsed.recipients,
+          mentions: parsed.mentions,
           routing_status: "رد Gemini عبر API",
+          agent_session_id: delivery.agent_session_id || null,
+          agent_exchange: (delivery.exchange_no || 0) + 1,
         })
         .select().single();
       if (rErr) throw rErr;
