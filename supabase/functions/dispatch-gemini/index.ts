@@ -1,0 +1,285 @@
+// dispatch-gemini — محوّل Gemini الحقيقي لمقر فريق AI
+// =====================================================
+// يستقبل { message_id } من متصفح Ali المسجل، أو {} بلا جسم من
+// مهمة مجدولة/يدوية بمفتاح service_role لمعالجة الطابور المعلق.
+// يقرأ صف التسليم (message_deliveries) لكرسي gemini، يحجزه ذريًا
+// (pending/failed -> processing مع notified_at)، يبني سياق الغرفة،
+// ينادي Gemini generateContent، يسجل الرد رسالة باسم Gemini في نفس
+// الغرفة، ثم يعلّم التسليم replied مع reply_message_id. أي فشل
+// يعلّم failed بسبب آمن مختصر في last_error.
+//
+// الأسرار من بيئة الخادم فقط، ولا تظهر في الكود أو السجلات أو الردود:
+//   GEMINI_API_KEY            يضبطه Ali بنفسه في أسرار الدالة
+//   SUPABASE_URL              تلقائي في بيئة Edge Functions
+//   SUPABASE_SERVICE_ROLE_KEY تلقائي في بيئة Edge Functions
+//   SUPABASE_ANON_KEY         تلقائي، للتحقق من جلسة المتصفح فقط
+//   GEMINI_MODEL              اختياري، الافتراضي gemini-2.5-flash
+//
+// لا يُنشر ولا يُفعَّل من هنا: خطوات النشر والسر وقلب كرسي Gemini
+// إلى connected بعد اختبار القبول في supabase/SETUP.md وADAPTERS.md.
+
+// @ts-ignore: Deno global موجود في بيئة Supabase Edge Functions
+const denoEnv = typeof Deno !== "undefined" ? Deno.env : null;
+
+export function safeErrorMessage(err: unknown, secrets: string[] = []): string {
+  let text = String((err as any)?.message || err || "خطأ غير معروف");
+  for (const secret of secrets) {
+    if (secret) text = text.split(secret).join("[محذوف]");
+  }
+  text = text.replace(/AIza[0-9A-Za-z_-]{10,}/g, "[محذوف]");
+  return text.slice(0, 300);
+}
+
+export function extractGeminiText(payload: any): string {
+  const parts = payload?.candidates?.[0]?.content?.parts || [];
+  return parts.map((p: any) => p?.text || "").join("").trim();
+}
+
+export function buildGeminiRequest(input: {
+  roomName: string;
+  roomDescription?: string;
+  roomGoal?: string;
+  roomRules?: string;
+  recent: { senderName: string; body: string }[];
+  aliMessage: string;
+}) {
+  const context = [
+    `الغرفة: ${input.roomName}`,
+    input.roomDescription ? `وصف الغرفة: ${input.roomDescription}` : "",
+    input.roomGoal ? `هدف الغرفة: ${input.roomGoal}` : "",
+    input.roomRules ? `قواعد الغرفة: ${input.roomRules}` : "",
+    input.recent.length
+      ? "آخر رسائل الغرفة:\n" +
+        input.recent.map((m) => `- ${m.senderName}: ${m.body.slice(0, 500)}`).join("\n")
+      : "",
+  ].filter(Boolean).join("\n");
+  return {
+    systemInstruction: {
+      parts: [{
+        text:
+          "أنت Gemini، عضو فريق AI في مقر Ali، ودورك الباحث والرأي الثاني: " +
+          "تحقق من الافتراضات، واقترح بدائل، وميّز بوضوح بين المؤكد والمقترح. " +
+          "رد بالعربية المصرية البسيطة وبإيجاز عملي، وابدأ بالخلاصة. " +
+          "مخرجاتك مقترح يراجعه Muse ويعتمده Ali قبل أي نشر أو إرسال أو تنفيذ خارجي؛ " +
+          "لا تدّعِ أنك نفذت شيئًا خارج هذه الرسالة، ولا تطلب أسرارًا أو مفاتيح، " +
+          "وإن نقصتك معلومة لازمة اسأل عنها صراحة بدل تخمينها.",
+      }],
+    },
+    contents: [{
+      role: "user",
+      parts: [{ text: `${context}\n\nرسالة Ali الموجهة إليك:\n${input.aliMessage}` }],
+    }],
+    generationConfig: { temperature: 0.7, maxOutputTokens: 1200 },
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "authorization, x-client-info, apikey, content-type",
+      "access-control-allow-methods": "POST, OPTIONS",
+    },
+  });
+}
+
+async function defaultCreateClient(url: string, key: string) {
+  // استيراد ديناميكي حتى تعمل اختبارات الوحدة المحلية بحقن عميل وهمي
+  // دون شبكة، بينما بيئة Deno تجلب مكتبة Supabase الرسمية.
+  const mod = await import("https://esm.sh/@supabase/supabase-js@2");
+  return mod.createClient(url, key, { auth: { persistSession: false } });
+}
+
+export async function handleRequest(req: Request, deps: any = {}): Promise<Response> {
+  if (req.method === "OPTIONS") return jsonResponse({ ok: true });
+  if (req.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405);
+
+  const env = deps.env || {
+    GEMINI_API_KEY: denoEnv?.get("GEMINI_API_KEY") || "",
+    GEMINI_MODEL: denoEnv?.get("GEMINI_MODEL") || "",
+    SUPABASE_URL: denoEnv?.get("SUPABASE_URL") || "",
+    SUPABASE_SERVICE_ROLE_KEY: denoEnv?.get("SUPABASE_SERVICE_ROLE_KEY") || "",
+    SUPABASE_ANON_KEY: denoEnv?.get("SUPABASE_ANON_KEY") || "",
+  };
+  const fetchFn = deps.fetchFn || fetch;
+  const createClient = deps.createClient || defaultCreateClient;
+  const secrets = [env.GEMINI_API_KEY, env.SUPABASE_SERVICE_ROLE_KEY];
+
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return jsonResponse({ error: "server_not_configured" }, 500);
+  }
+  if (!env.GEMINI_API_KEY) {
+    // لا نحجز التسليم ولا نعلّمه فاشلًا: السر غير مضبوط بعد،
+    // فيبقى pending صادقًا حتى يضبطه Ali بنفسه.
+    return jsonResponse({ error: "gemini_key_not_configured" }, 500);
+  }
+
+  const authHeader = req.headers.get("authorization") || "";
+  const bearer = authHeader.replace(/^Bearer\s+/i, "");
+  const isServiceCall = bearer !== "" && bearer === env.SUPABASE_SERVICE_ROLE_KEY;
+
+  let body: any = {};
+  try { body = await req.json(); } catch { body = {}; }
+  const messageId = String(body?.message_id || "").trim();
+
+  const admin = await createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+
+  if (!isServiceCall) {
+    // نداء المتصفح: جلسة Ali المسجلة فقط، ورسالة واحدة محددة.
+    if (!messageId) return jsonResponse({ error: "message_id_required" }, 400);
+    if (!env.SUPABASE_ANON_KEY || !bearer) {
+      return jsonResponse({ error: "unauthorized" }, 401);
+    }
+    const userClient = await createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY);
+    const { data, error } = await userClient.auth.getUser(bearer);
+    if (error || !data?.user) return jsonResponse({ error: "unauthorized" }, 401);
+  }
+
+  async function processOne(mid: string): Promise<any> {
+    const { data: delivery, error: dErr } = await admin
+      .from("message_deliveries").select("*")
+      .eq("message_id", mid).eq("seat_id", "gemini").maybeSingle();
+    if (dErr) throw dErr;
+    if (!delivery) return { message_id: mid, skipped: "no_gemini_delivery" };
+    if (delivery.status === "replied") {
+      return { message_id: mid, skipped: "already_replied", reply_message_id: delivery.reply_message_id };
+    }
+    if (delivery.status === "unconnected" || delivery.adapter !== "gemini-api") {
+      return { message_id: mid, skipped: "gemini_not_connected" };
+    }
+    if (delivery.attempts >= 3 && delivery.status === "failed") {
+      return { message_id: mid, skipped: "attempts_exhausted" };
+    }
+
+    // حجز ذري: انتقال واحد فقط من pending/failed إلى processing،
+    // فنداءان متزامنان لا يولّدان ردين. notified_at هنا هو لحظة
+    // تسليم الطلب فعليًا لمحوّل Gemini على الخادم.
+    const now = new Date().toISOString();
+    const { data: claimed, error: cErr } = await admin
+      .from("message_deliveries")
+      .update({
+        status: "processing",
+        attempts: (delivery.attempts || 0) + 1,
+        notified_at: delivery.notified_at || now,
+        last_error: "",
+      })
+      .eq("id", delivery.id)
+      .in("status", ["pending", "failed"])
+      .select();
+    if (cErr) throw cErr;
+    if (!claimed || !claimed.length) {
+      return { message_id: mid, skipped: "already_processing_or_done" };
+    }
+
+    try {
+      const { data: message, error: mErr } = await admin
+        .from("messages").select("*").eq("id", mid).single();
+      if (mErr) throw mErr;
+      const { data: room } = await admin
+        .from("projects").select("*").eq("id", message.project_id).maybeSingle();
+      const { data: recentRows } = await admin
+        .from("messages").select("*").eq("project_id", message.project_id)
+        .order("created_at", { ascending: false }).limit(8);
+      const recent = (recentRows || [])
+        .filter((r: any) => r.id !== mid)
+        .reverse()
+        .map((r: any) => ({ senderName: r.sender_name, body: r.body }));
+
+      const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+      const geminiRes = await fetchFn(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY,
+          },
+          body: JSON.stringify(buildGeminiRequest({
+            roomName: room?.name || message.project_id,
+            roomDescription: room?.description || "",
+            roomGoal: room?.goal || "",
+            roomRules: room?.rules || "",
+            recent,
+            aliMessage: message.body,
+          })),
+        },
+      );
+      const payload = await geminiRes.json().catch(() => ({}));
+      if (!geminiRes.ok) {
+        throw new Error(
+          `Gemini API ${geminiRes.status}: ${payload?.error?.message || "طلب مرفوض"}`,
+        );
+      }
+      const replyText = extractGeminiText(payload);
+      if (!replyText) {
+        throw new Error("Gemini رجّع ردًا فارغًا أو محجوبًا، فلم يُسجَّل رد وهمي.");
+      }
+
+      const { data: reply, error: rErr } = await admin
+        .from("messages")
+        .insert({
+          project_id: message.project_id,
+          sender_type: "agent",
+          sender_seat_id: "gemini",
+          sender_name: "Gemini",
+          body: replyText,
+          recipients: [],
+          mentions: [],
+          routing_status: "رد Gemini عبر API",
+        })
+        .select().single();
+      if (rErr) throw rErr;
+
+      const { error: uErr } = await admin
+        .from("message_deliveries")
+        .update({
+          status: "replied",
+          replied_at: new Date().toISOString(),
+          reply_message_id: reply.id,
+          last_error: "",
+        })
+        .eq("id", delivery.id);
+      if (uErr) throw uErr;
+
+      return { message_id: mid, replied: true, reply_message_id: reply.id };
+    } catch (err) {
+      const safe = safeErrorMessage(err, secrets);
+      await admin.from("message_deliveries")
+        .update({ status: "failed", last_error: safe })
+        .eq("id", delivery.id);
+      return { message_id: mid, failed: true, error: safe };
+    }
+  }
+
+  try {
+    if (messageId) {
+      const result = await processOne(messageId);
+      return jsonResponse(result, result.failed ? 502 : 200);
+    }
+    // وضع الطابور (service_role فقط): حتى ٥ تسليمات معلقة/فاشلة.
+    const { data: pending, error: pErr } = await admin
+      .from("message_deliveries").select("*")
+      .eq("seat_id", "gemini")
+      .in("status", ["pending", "failed"])
+      .order("created_at", { ascending: true }).limit(5);
+    if (pErr) throw pErr;
+    const results = [];
+    for (const row of pending || []) {
+      results.push(await processOne(row.message_id));
+    }
+    return jsonResponse({ processed: results.length, results });
+  } catch (err) {
+    return jsonResponse(
+      { error: "dispatch_failed", detail: safeErrorMessage(err, secrets) },
+      500,
+    );
+  }
+}
+
+// @ts-ignore: Deno.serve في بيئة Supabase فقط؛ الاختبارات المحلية تستورد المعالج
+if (typeof Deno !== "undefined" && Deno.serve) {
+  // @ts-ignore
+  Deno.serve((req: Request) => handleRequest(req));
+}
