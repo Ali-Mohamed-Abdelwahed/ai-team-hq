@@ -556,3 +556,22 @@ main{flex:1;min-height:0;width:100%}
 .messages::-webkit-scrollbar-thumb{background:rgba(167,139,250,.4);border-radius:999px}
 .messages::-webkit-scrollbar-track{background:transparent}
 @media (max-width:860px){.app-shell{height:100%}}
+/* إخفاء شكل أشرطة التمرير مع بقاء التمرير نفسه شغالًا */
+html,body{overflow:hidden !important}
+.messages,.member-chips{scrollbar-width:none}
+.messages::-webkit-scrollbar,.member-chips::-webkit-scrollbar{display:none;width:0;height:0}
+.rooms-panel,.support-panel{scrollbar-width:thin;scrollbar-color:rgba(167,139,250,.35) transparent}
+/* تكبير منطقة الرسائل: إخفاء الفوتر وضغط ما حول الشات */
+footer{display:none !important}
+main{padding-top:8px;padding-bottom:8px}
+.topbar{padding-top:6px;padding-bottom:6px}
+.chat-head{padding:8px 14px}
+.chat-head h2{font-size:19px;margin:0}
+.chat-head p{font-size:12px;margin:2px 0 0}
+.member-chips{padding:6px 10px;gap:6px}
+.member-chip{padding:4px 8px;font-size:12px}
+.discussions-summary{padding:5px 12px;font-size:13px}
+.messages{padding:12px 16px;gap:10px}
+.composer{padding:8px 12px 10px;gap:6px}
+.composer textarea{min-height:44px;max-height:120px;padding:9px 12px}
+.recipients-preview{font-size:12px}
