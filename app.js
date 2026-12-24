@@ -1990,6 +1990,17 @@
       $("tab-" + name).hidden = true;
     });
   }
+  function setSidebarCollapsed(collapsed) {
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    $("sidebarToggleBtn").setAttribute("aria-expanded", collapsed ? "false" : "true");
+    try { localStorage.setItem("hq-sidebar-collapsed", collapsed ? "1" : "0"); } catch (err) {}
+  }
+  try {
+    if (localStorage.getItem("hq-sidebar-collapsed") === "1") setSidebarCollapsed(true);
+  } catch (err) {}
+  $("sidebarToggleBtn").addEventListener("click", function () {
+    setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
+  });
   $("shortcutsBtn").addEventListener("click", function () {
     var dlg = $("shortcutsDialog");
     if (dlg && typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
@@ -2001,6 +2012,8 @@
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === "/") {
       e.preventDefault(); $("shortcutsBtn").click();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
+      e.preventDefault(); $("sidebarToggleBtn").click();
     } else if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
       e.preventDefault(); $("composerText").focus();
     } else if (e.altKey && /^[1-9]$/.test(e.key)) {

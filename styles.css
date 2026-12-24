@@ -536,3 +536,11 @@ main{max-width:none;margin:0;padding:10px 12px 12px}
   .msg{max-width:92%}
   .chat-head p{max-width:44vw}
 }
+
+.chat-head-title{min-width:0;flex:1}
+.sidebar-toggle{flex:none}
+body.sidebar-collapsed .app-shell{grid-template-columns:minmax(0,1fr)}
+body.sidebar-collapsed .rooms-panel{display:none}
+@media (max-width:860px){
+  body.sidebar-collapsed .app-shell{grid-template-rows:minmax(0,1fr)}
+}
