@@ -13,6 +13,7 @@
 //   للبيانات المحلية حتى لا يظن Ali أنه على الخادم وهو ليس كذلك.
 //   الجداول المقابلة في supabase/schema.sql:
 //   seats / projects / messages / tasks / responses / decisions / activity_log
+//   discussion_sessions / discussion_replies (جلسات النقاش والنقد المتبادل)
 //
 // كل الدوال async (ترجع Promise) حتى لا يتغير كود الواجهة عند التبديل.
 // لا أسرار هنا ولا في الواجهة: مفتاح Gemini وservice_role مكانهما الخادم.
@@ -252,6 +253,8 @@
       ],
       responses: [],
       decisions: [],
+      discussions: [],
+      discussionReplies: [],
       activity: [
         {
           id: "act-seed", actor: "Muse", action: "إنشاء المقر", roomId: "general",
@@ -358,6 +361,8 @@
       if (raw) {
         var db = JSON.parse(raw);
         if (db && db.seats && db.projects && db.messages) {
+          if (!Array.isArray(db.discussions)) db.discussions = [];
+          if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
           migrateInstinctSeats(db);
           if (db.__instinctMigrationChanged) {
             delete db.__instinctMigrationChanged;
@@ -476,6 +481,48 @@
       saveLocal(db);
       return Promise.resolve(entry);
     },
+    listDiscussions: function () { return Promise.resolve(loadLocal().discussions || []); },
+    createDiscussion: function (session) {
+      var db = loadLocal();
+      if (!Array.isArray(db.discussions)) db.discussions = [];
+      session.id = uid("disc");
+      session.createdAt = new Date().toISOString();
+      session.updatedAt = session.createdAt;
+      db.discussions.unshift(session);
+      saveLocal(db);
+      return Promise.resolve(session);
+    },
+    updateDiscussion: function (id, patch) {
+      var db = loadLocal();
+      var d = (db.discussions || []).filter(function (x) { return x.id === id; })[0];
+      if (d) {
+        Object.assign(d, patch);
+        d.updatedAt = new Date().toISOString();
+        saveLocal(db);
+      }
+      return Promise.resolve(d || null);
+    },
+    listDiscussionReplies: function () { return Promise.resolve(loadLocal().discussionReplies || []); },
+    createDiscussionReply: function (reply) {
+      var db = loadLocal();
+      if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
+      var existing = db.discussionReplies.filter(function (r) {
+        return r.sessionId === reply.sessionId && r.round === reply.round && r.seatId === reply.seatId;
+      })[0];
+      if (existing) {
+        existing.body = reply.body;
+        existing.roomId = reply.roomId;
+        existing.updatedAt = new Date().toISOString();
+        saveLocal(db);
+        return Promise.resolve(existing);
+      }
+      reply.id = uid("drep");
+      reply.createdAt = new Date().toISOString();
+      reply.updatedAt = reply.createdAt;
+      db.discussionReplies.push(reply);
+      saveLocal(db);
+      return Promise.resolve(reply);
+    },
     reset: function () {
       localStorage.removeItem(LS_KEY);
       localStorage.removeItem(LS_KEY_V1);
@@ -562,6 +609,42 @@
       return {
         id: String(r.id), actor: r.actor, action: r.action, details: r.details || "",
         roomId: r.project_id || "general", createdAt: r.created_at
+      };
+    }
+    function discussionFromRow(r) {
+      return {
+        id: r.id, roomId: r.project_id, title: r.title, question: r.question || "",
+        goal: r.goal || "", constraints: r.constraints || "",
+        criteria: r.acceptance_criteria || "",
+        participantIds: r.participant_seat_ids || [],
+        redTeamSeatId: r.red_team_seat_id || "",
+        factCheckerSeatId: r.fact_checker_seat_id || "",
+        roundsTotal: r.rounds_total || 4, currentRound: r.current_round || 1,
+        status: r.status, skipped: r.skipped || [],
+        synthesis: r.synthesis || "", decision: r.decision || "",
+        decisionNote: r.decision_note || "",
+        createdAt: r.created_at, updatedAt: r.updated_at
+      };
+    }
+    function discussionToRow(d) {
+      return {
+        project_id: d.roomId, title: d.title, question: d.question || "",
+        goal: d.goal || "", constraints: d.constraints || "",
+        acceptance_criteria: d.criteria || "",
+        participant_seat_ids: d.participantIds || [],
+        red_team_seat_id: d.redTeamSeatId || null,
+        fact_checker_seat_id: d.factCheckerSeatId || null,
+        rounds_total: d.roundsTotal || 4, current_round: d.currentRound || 1,
+        status: d.status || "active", skipped: d.skipped || [],
+        synthesis: d.synthesis || "", decision: d.decision || "",
+        decision_note: d.decisionNote || ""
+      };
+    }
+    function discussionReplyFromRow(r) {
+      return {
+        id: r.id, sessionId: r.session_id, roomId: r.project_id,
+        round: r.round, seatId: r.seat_id, body: r.body,
+        createdAt: r.created_at, updatedAt: r.updated_at
       };
     }
     return {
@@ -693,6 +776,61 @@
           actor: actor, action: action, details: details, project_id: roomId || null
         }).select()).then(activityFromRow);
       },
+      listDiscussions: function () {
+        return rows(client.from("discussion_sessions").select("*")
+          .order("created_at", { ascending: false })).then(function (rs) {
+          return rs.map(discussionFromRow);
+        }).catch(function (err) {
+          // قبل إعادة تشغيل schema المحدث قد يغيب الجدول: لا نعطّل المقر
+          // كله، نعرض صفر جلسات، وإنشاء جلسة سيظهر خطأه صراحة حتى يُشغَّل.
+          if (/discussion_sessions|42P01|does not exist|schema cache/i.test(String((err && err.message) || err))) return [];
+          throw err;
+        });
+      },
+      createDiscussion: function (session) {
+        return one(client.from("discussion_sessions").insert(discussionToRow(session)).select())
+          .then(discussionFromRow);
+      },
+      updateDiscussion: function (id, patch) {
+        var full = discussionToRow(Object.assign({
+          roomId: patch.roomId, title: patch.title, question: patch.question,
+          goal: patch.goal, constraints: patch.constraints, criteria: patch.criteria,
+          participantIds: patch.participantIds, redTeamSeatId: patch.redTeamSeatId,
+          factCheckerSeatId: patch.factCheckerSeatId, roundsTotal: patch.roundsTotal,
+          currentRound: patch.currentRound, status: patch.status, skipped: patch.skipped,
+          synthesis: patch.synthesis, decision: patch.decision, decisionNote: patch.decisionNote
+        }, patch));
+        var row = {};
+        var map = {
+          roomId: "project_id", title: "title", question: "question", goal: "goal",
+          constraints: "constraints", criteria: "acceptance_criteria",
+          participantIds: "participant_seat_ids", redTeamSeatId: "red_team_seat_id",
+          factCheckerSeatId: "fact_checker_seat_id", roundsTotal: "rounds_total",
+          currentRound: "current_round", status: "status", skipped: "skipped",
+          synthesis: "synthesis", decision: "decision", decisionNote: "decision_note"
+        };
+        Object.keys(map).forEach(function (key) {
+          if (key in patch) row[map[key]] = full[map[key]];
+        });
+        return one(client.from("discussion_sessions").update(row).eq("id", id).select())
+          .then(discussionFromRow);
+      },
+      listDiscussionReplies: function () {
+        return rows(client.from("discussion_replies").select("*")
+          .order("created_at", { ascending: true })).then(function (rs) {
+          return rs.map(discussionReplyFromRow);
+        }).catch(function (err) {
+          if (/discussion_replies|42P01|does not exist|schema cache/i.test(String((err && err.message) || err))) return [];
+          throw err;
+        });
+      },
+      createDiscussionReply: function (reply) {
+        return one(client.from("discussion_replies").upsert({
+          session_id: reply.sessionId, project_id: reply.roomId,
+          round: reply.round, seat_id: reply.seatId, body: reply.body
+        }, { onConflict: "session_id,round,seat_id" }).select())
+          .then(discussionReplyFromRow);
+      },
       reset: function () {
         return Promise.reject(new Error("إعادة التعيين متاحة في الوضع المحلي التجريبي فقط، لا تمس بيانات Supabase."));
       }
@@ -704,7 +842,9 @@
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "listTasks", "createTask",
       "updateTask", "listResponses", "createResponse", "updateResponse",
-      "listDecisions", "createDecision", "listActivity", "logActivity", "reset"];
+      "listDecisions", "createDecision", "listActivity", "logActivity",
+      "listDiscussions", "createDiscussion", "updateDiscussion",
+      "listDiscussionReplies", "createDiscussionReply", "reset"];
     var store = { mode: "unavailable", modeLabel: message };
     methods.forEach(function (m) {
       store[m] = function () { return Promise.reject(new Error(message)); };

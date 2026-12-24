@@ -116,6 +116,18 @@
       <div class="member-chips" id="memberChips" role="group" aria-label="أعضاء الفريق واختيار من يرد"></div>
       <p class="chips-hint">دوس على أي عضو لتشغيله أو إيقافه من الرد. شارة «هيرد» تعني أنه مختار لرسالتك الجاية، وحالة التوصيل مكتوبة بصدق تحت اسمه.</p>
 
+
+      <section class="discussions-panel" aria-label="جلسات النقاش والنقد المتبادل">
+        <div class="discussions-head">
+          <div>
+            <h2>جلسات النقاش والنقد المتبادل</h2>
+            <p>الفريق يتكلم مع بعض بجولات منظمة يديرها Muse: ١ اقتراحات مستقلة · ٢ نقد متبادل · ٣ رد وتعديل · ٤ تركيب وقرار عند اعتماد Ali.</p>
+          </div>
+          <button class="btn btn-accent btn-small" id="addDiscussionBtn" type="button">+ جلسة نقاش</button>
+        </div>
+        <div class="discussions-list" id="discussionsList"></div>
+      </section>
+
       <div class="messages" id="messages" aria-live="polite"></div>
 
       <div class="composer">
@@ -273,6 +285,48 @@
 <footer>
   <p id="footerNote">مقر فريق AI · ويب منفصل يملكه Ali</p>
 </footer>
+
+
+<!-- إنشاء جلسة نقاش ونقد متبادل -->
+<dialog id="discussionDialog" aria-labelledby="discussionDialogTitle">
+  <form id="discussionForm" method="dialog">
+    <h2 id="discussionDialogTitle">جلسة نقاش ونقد متبادل</h2>
+    <p class="hint">٤ جولات ثابتة: اقتراحات مستقلة أولًا حتى لا يتأثر أحد بغيره، ثم نقد الشغل لا الشخص، ثم رد وتعديل، ثم تركيب Muse الرئيس وبوابة اعتماد Ali قبل أي تنفيذ خارجي.</p>
+    <label>عنوان الجلسة
+      <input name="title" id="discTitle" required maxlength="160" placeholder="مثال: أفضل طريقة لإطلاق أول نسخة">
+    </label>
+    <label>السؤال / القرار المطلوب
+      <textarea name="question" id="discQuestion" rows="3" required placeholder="ما السؤال الذي نريد إجابة أو قرارًا فيه؟"></textarea>
+    </label>
+    <label>الهدف
+      <textarea name="goal" id="discGoal" rows="2" placeholder="ما النتيجة الجيدة التي نستهدفها؟"></textarea>
+    </label>
+    <label>القيود
+      <textarea name="constraints" id="discConstraints" rows="2" placeholder="ميزانية، وقت، أدوات، ممنوعات، حدود صلاحيات..."></textarea>
+    </label>
+    <label>معايير القبول
+      <textarea name="criteria" id="discCriteria" rows="2" placeholder="كيف نحكم أن الحل الفائز جيد فعلًا؟"></textarea>
+    </label>
+    <fieldset class="disc-participants">
+      <legend>المشاركون</legend>
+      <div id="discParticipants"></div>
+    </fieldset>
+    <div class="form-row">
+      <label>محامي الشيطان / الفريق الأحمر في الجولة ٢
+        <select name="redTeam" id="discRedTeam"></select>
+      </label>
+      <label>مدقق الحقائق عند الحاجة
+        <select name="factChecker" id="discFactChecker"></select>
+      </label>
+    </div>
+    <p class="hint">عدد الجولات: ٤ ثابتة. من تختاره لدور خاص يُضمَّن تلقائيًا في المشاركين إن لم يكن مختارًا. لا أحد يُعد متصلًا أو رادًّا تلقائيًا؛ كل حزمة تُسلَّم بطريقة عضوها وكل رد يُسجَّل باسمه.</p>
+    <p class="login-error" id="discFormError" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost-light" type="button" id="discCancelBtn">إلغاء</button>
+      <button class="btn btn-accent" type="submit">بدء الجولة ١</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- إضافة / تعديل عضو -->
 <dialog id="agentDialog" aria-labelledby="agentDialogTitle">

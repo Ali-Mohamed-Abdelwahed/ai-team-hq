@@ -13,6 +13,7 @@
   var METHODS = window.HQ_METHODS || {};
   var state = {
     seats: [], projects: [], messages: [], tasks: [], responses: [], activity: [],
+    discussions: [], discussionReplies: [],
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
     responseRoomFilter: "الكل", logRoomFilter: "الكل"
@@ -98,6 +99,7 @@
   function clearSensitiveState() {
     state.seats = []; state.projects = []; state.messages = [];
     state.tasks = []; state.responses = []; state.activity = [];
+    state.discussions = []; state.discussionReplies = [];
     state.roomId = "general"; state.tab = null;
     ["team", "tasks", "responses", "log"].forEach(function (name) {
       $("tab-" + name).hidden = true;
@@ -109,6 +111,8 @@
     $("messagePacketBox").hidden = true;
     var dlg = $("agentDialog");
     if (dlg.open && typeof dlg.close === "function") dlg.close();
+    var discDlg = $("discussionDialog");
+    if (discDlg && discDlg.open && typeof discDlg.close === "function") discDlg.close();
     renderAll(false);
   }
 
@@ -341,6 +345,318 @@
     badge.hidden = pending === 0;
     badge.textContent = pending;
   }
+
+  // ---------- جلسات النقاش والنقد المتبادل ----------
+  // الفريق يتكلم مع بعض عبر جولات موثقة يديرها Muse الرئيس، لا محادثة
+  // حرة غير مراقبة: استقلال أولًا، ثم نقد، ثم تعديل، ثم تركيب واعتماد.
+  var ROUND_META = {
+    1: { name: "اقتراحات مستقلة", short: "١ · اقتراح مستقل",
+      desc: "كل مشارك يقترح وحده دون رؤية اقتراحات غيره، حتى لا يتأثر الجميع بأول رأي." },
+    2: { name: "نقد متبادل", short: "٢ · نقد متبادل",
+      desc: "كل مشارك ينقد اقتراحات الآخرين: أقوى نقطة، أخطر عيب، افتراض غير مثبت، دليل ناقص، مخاطرة، وتحسين عملي. نقد الشغل لا الشخص." },
+    3: { name: "رد وتعديل", short: "٣ · رد وتعديل",
+      desc: "كل صاحب اقتراح يرد على النقد الموجه له نقطة نقطة: يقبل أو يرفض بسبب، ثم يقدم نسخة معدلة." },
+    4: { name: "تركيب وقرار", short: "٤ · تركيب وقرار",
+      desc: "Muse الرئيس يجمع التوافق والاختلافات ومصفوفة المقارنة والتوصية مع حفظ الرأي المخالف، ثم قرار Ali." }
+  };
+  var DISCUSSION_STATUS = {
+    active: "قيد النقاش", synthesis: "بانتظار تركيب Muse",
+    awaiting_approval: "بانتظار اعتماد Ali", approved: "معتمدة من Ali",
+    changes_requested: "طلب Ali تعديلًا", rejected: "رفضها Ali"
+  };
+  function discussionById(id) {
+    return (state.discussions || []).filter(function (d) { return d.id === id; })[0] || null;
+  }
+  function discussionRepliesFor(sessionId, round) {
+    return (state.discussionReplies || []).filter(function (r) {
+      return r.sessionId === sessionId && (!round || r.round === round);
+    }).sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); });
+  }
+  function discussionReplyOf(session, round, seatId) {
+    return discussionRepliesFor(session.id, round).filter(function (r) {
+      return r.seatId === seatId;
+    })[0] || null;
+  }
+  function skippedInRound(session, round) {
+    var entry = (session.skipped || []).filter(function (x) { return x.round === round; })[0];
+    return entry ? (entry.seatIds || []) : [];
+  }
+  function missingInRound(session, round) {
+    var skipped = skippedInRound(session, round);
+    return (session.participantIds || []).filter(function (seatId) {
+      return skipped.indexOf(seatId) === -1 && !discussionReplyOf(session, round, seatId);
+    });
+  }
+  function discussionRoleLabel(session, seatId) {
+    var roles = [];
+    if (session.redTeamSeatId === seatId) roles.push("محامي الشيطان / فريق أحمر");
+    if (session.factCheckerSeatId === seatId) roles.push("مدقق حقائق");
+    if (seatId === "muse") roles.push("الرئيس ومدير الجولات");
+    return roles.join(" · ");
+  }
+  function discussionSeatOptions(session, selected) {
+    return (session.participantIds || []).map(function (seatId) {
+      var seat = seatById(seatId);
+      if (!seat) return "";
+      return '<option value="' + esc(seat.id) + '"' + (seat.id === selected ? " selected" : "") + ">" +
+        esc(seatLabel(seat)) + "</option>";
+    }).join("");
+  }
+
+  function buildDiscussionPacket(session, seat) {
+    var room = roomById(session.roomId);
+    var round = session.currentRound || 1;
+    var meta = ROUND_META[round] || ROUND_META[1];
+    var lines = [
+      "حزمة جلسة نقاش ونقد متبادل من مقر فريق AI — غرفة «" + (room ? room.name : session.roomId) + "»",
+      "الجلسة: " + session.title,
+      "إلى: " + seatLabel(seat) + " (" + seat.role + ")",
+      "هوية المستلم: هذا الحساب بعينه، لا أي حساب آخر بنفس الخدمة. ابدأ ردك بتعريف نفسك بهذا الاسم والمنشن حتى يُسجَّل الرد لصاحبه الصحيح.",
+      "من: Muse، الرئيس ومدير الجولات، نيابة عن Ali صاحب المقر",
+      "",
+      "السؤال / القرار المطلوب: " + (session.question || session.title),
+      session.goal ? "الهدف: " + session.goal : "",
+      session.constraints ? "القيود: " + session.constraints : "",
+      session.criteria ? "معايير القبول: " + session.criteria : "معايير القبول: لم تُحدد بعد — اجعل حكمك قابلًا للتحقق واذكر ما ينقص.",
+      room && room.goal ? "هدف الغرفة: " + room.goal : "",
+      room && room.rules ? "قواعد الغرفة: " + room.rules : "",
+      "",
+      "أنت الآن في الجولة " + round + " من ٤: «" + meta.name + "» — " + meta.desc
+    ];
+    var role = discussionRoleLabel(session, seat.id);
+    if (role) lines.push("دورك الخاص في هذه الجلسة: " + role + ".");
+    if (session.redTeamSeatId === seat.id && round === 2) {
+      lines.push("بصفتك محامي الشيطان / الفريق الأحمر: افترض أن كل اقتراح سيفشل، وابحث عن سبب الفشل الأقوى، وأسوأ حالة واقعية، والافتراض الذي لو سقط سقط الحل كله. لا تخفف النقد مجاملة، لكن كن محددًا وعادلًا.");
+    }
+    if (session.factCheckerSeatId === seat.id) {
+      lines.push("بصفتك مدقق حقائق: افصل الادعاءات عن الأدلة. لكل ادعاء مهم اذكر: مثبت بمصدر، أم غير مثبت، أم خطأ، وما الدليل الناقص. لا تختلق مصدرًا أو رقمًا.");
+    }
+    lines.push("");
+
+    if (round === 1) {
+      lines.push(
+        "سياق هذه الجولة: اقتراحك مستقل تمامًا. لم تُعرض عليك اقتراحات بقية المشاركين عمدًا حتى لا تتأثر بهم، فلا تخمن ما قالوه ولا تنتظر رأيهم.",
+        "",
+        "صيغة الرد الإلزامية القصيرة:",
+        "- اقتراحي في سطرين.",
+        "- كيف يعمل خطوة خطوة.",
+        "- لماذا يحقق معايير القبول، وبأي دليل أو تجربة.",
+        "- أهم افتراضاتي وما لم أتحقق منه بعد (اذكر عدم يقينك صراحة).",
+        "- أكبر مخاطرة في اقتراحي وكيف أخففها.",
+        "- بديل واحد أرفضه ولماذا."
+      );
+    } else if (round === 2) {
+      var others = discussionRepliesFor(session.id, 1).filter(function (r) { return r.seatId !== seat.id; });
+      lines.push("اقتراحات الآخرين من الجولة ١ (انقد الشغل لا الشخص، ولا مجاملة ولا اتفاق مصطنع):");
+      if (!others.length) {
+        lines.push("(لا اقتراحات أخرى مسجلة بعد — إن وصلك هذا قبل اكتمالها فقل ذلك صراحة ولا تخترع اقتراحات.)");
+      }
+      others.forEach(function (r) {
+        var author = seatById(r.seatId);
+        lines.push("", "— اقتراح " + (author ? seatLabel(author) : r.seatId) + ":", r.body);
+      });
+      var own = discussionReplyOf(session, 1, seat.id);
+      if (own) lines.push("", "اقتراحك أنت في الجولة ١ (للتذكير فقط، لا تنقده هنا إلا إن اكتشفت عيبًا):", own.body);
+      lines.push(
+        "",
+        "صيغة الرد الإلزامية القصيرة — لكل اقتراح من اقتراحات الآخرين على حدة، باسمه:",
+        "- أقوى نقطة.",
+        "- أخطر عيب.",
+        "- افتراض غير مثبت.",
+        "- دليل ناقص يلزم قبل الاعتماد.",
+        "- مخاطرة عملية إن نُفذ كما هو.",
+        "- تحسين عملي واحد على الأقل يجعله أقوى.",
+        "واختم بترتيبك للاقتراحات بحسب معايير القبول مع سبب واحد لكل ترتيب، واذكر أين تختلف مع الإجماع المتوقع إن وجد."
+      );
+    } else if (round === 3) {
+      var mine = discussionReplyOf(session, 1, seat.id);
+      lines.push("اقتراحك الأصلي في الجولة ١:", mine ? mine.body : "(لم يُسجل لك اقتراح في الجولة ١ — ابدأ من نقد الآخرين واذكر ذلك.)");
+      var critiques = discussionRepliesFor(session.id, 2).filter(function (r) { return r.seatId !== seat.id; });
+      lines.push("", "النقد الموجه لاقتراحك وللمقترحات في الجولة ٢:");
+      if (!critiques.length) lines.push("(لا نقد مسجل بعد — لا تخترع نقدًا.)");
+      critiques.forEach(function (r) {
+        var critic = seatById(r.seatId);
+        lines.push("", "— نقد " + (critic ? seatLabel(critic) : r.seatId) + ":", r.body);
+      });
+      lines.push(
+        "",
+        "صيغة الرد الإلزامية القصيرة:",
+        "- ردي على كل نقطة نقد موجهة لاقتراحي: أقبل / أرفض، والسبب أو الدليل لكل نقطة.",
+        "- نسختي المعدلة كاملة بعد أخذ النقد الصحيح في الحسبان.",
+        "- ما تغير عن النسخة الأولى ولماذا.",
+        "- ما بقي غير محسوم أو يحتاج دليلًا/تجربة، وعدم يقيني فيه.",
+        "- هل ما زلت ترشح اقتراحك للفوز بمعايير القبول؟ نعم/لا ولماذا بصدق."
+      );
+    } else {
+      [1, 2, 3].forEach(function (r) {
+        lines.push("=== الجولة " + r + ": " + ROUND_META[r].name + " ===");
+        var replies = discussionRepliesFor(session.id, r);
+        if (!replies.length) lines.push("(لا ردود مسجلة في هذه الجولة.)");
+        replies.forEach(function (reply) {
+          var author = seatById(reply.seatId);
+          lines.push("", "— " + (author ? seatLabel(author) : reply.seatId) + ":", reply.body);
+        });
+        var skipped = skippedInRound(session, r);
+        if (skipped.length) {
+          lines.push("", "تخطى Ali صراحة في هذه الجولة: " + skipped.map(function (id) {
+            var s = seatById(id); return s ? seatLabel(s) : id;
+          }).join("، ") + " — لا تنسب لهم رأيًا.");
+        }
+        lines.push("");
+      });
+      lines.push(
+        "مهمتك بصفتك Muse الرئيس في الجولة ٤: التركيب لا مجرد التلخيص.",
+        "صيغة الرد الإلزامية:",
+        "- نقاط التوافق الحقيقية بين المشاركين.",
+        "- الاختلافات المتبقية، ومن يقول ماذا، وأقوى دليل لكل طرف.",
+        "- مصفوفة مقارنة قصيرة: كل اقتراح معدل مقابل كل معيار قبول (قوي/متوسط/ضعيف + سبب).",
+        "- التوصية النهائية: ماذا ننفذ، بأي ترتيب، وما أول خطوة صغيرة قابلة للقياس.",
+        "- الرأي المخالف المحفوظ كما هو، ومتى يصبح هو الصح.",
+        "- المخاطر والدليل الناقص قبل التنفيذ، وما يحتاج قرار Ali نفسه.",
+        "اختم بسطر: «بانتظار اعتماد Ali: اعتمد / عدّل / ارفض» — لا تنفيذ خارجي قبل قراره."
+      );
+    }
+
+    lines.push(
+      "",
+      "قواعد ملزمة:",
+      "1. لا ادعاء بلا دليل: ميّز المثبت من الافتراض من الرأي، واذكر عدم يقينك صراحة.",
+      "2. انقد الشغل والافتراضات والأدلة، لا الأشخاص ولا النوايا. لا مجاملة ولا اتفاق مصطنع لإنهاء النقاش.",
+      "3. لا تنفذ شيئًا خارجيًا ولا تنشر ولا ترسل لأحد ولا تستخدم أسرارًا أو مفاتيح أو كلمات مرور، ولا تقترح خدمة مدفوعة أو تتطلب بطاقة.",
+      "4. ردك يعود إلى مقر فريق AI ويُسجَّل باسمك ومنشنك في خيط هذه الجلسة، وسيقرأه بقية المشاركين في الجولة التالية بحسب البروتوكول.",
+      "5. إن نقصتك معلومة لازمة فاسأل عنها صراحة بدل تخمينها."
+    );
+    return lines.filter(function (line) { return line !== null && line !== undefined; }).join("\n");
+  }
+
+  function renderDiscussions() {
+    var box = $("discussionsList");
+    if (!box) return;
+    var sessions = (state.discussions || []).filter(function (d) { return d.roomId === state.roomId; });
+    if (!sessions.length) {
+      box.innerHTML = '<p class="disc-empty">لا جلسات نقاش في الغرفة دي لسه. افتح جلسة بسؤال واحد، وخلي الفريق يقترح مستقلًا ثم ينقد شغل بعضه قبل ما Ali يعتمد أي حاجة.</p>';
+      return;
+    }
+    box.innerHTML = sessions.map(function (session) {
+      var round = session.currentRound || 1;
+      var meta = ROUND_META[round] || ROUND_META[1];
+      var participants = (session.participantIds || []).map(seatById).filter(Boolean);
+      var missing = round <= 3 && session.status === "active" ? missingInRound(session, round) : [];
+      var repliedCount = participants.filter(function (s) {
+        return !!discussionReplyOf(session, Math.min(round, 3), s.id);
+      }).length;
+      var statusLabel = DISCUSSION_STATUS[session.status] || session.status;
+      var head = '<article class="discussion-card" data-discussion="' + esc(session.id) + '">' +
+        '<div class="discussion-top"><div><h3>' + esc(session.title) + '</h3>' +
+        '<p class="discussion-question">' + esc(session.question || "") + '</p></div>' +
+        '<span class="status-chip' + (session.status === "approved" ? " status-done" : session.status === "awaiting_approval" ? " status-approval" : "") + '">' +
+        esc(statusLabel) + ' · الجولة ' + esc(round) + '/٤ ' + esc(meta.name) + '</span></div>' +
+        '<ol class="round-steps">' + [1, 2, 3, 4].map(function (r) {
+          var cls = r < round || session.status === "approved" ? "is-done" : r === round ? "is-current" : "";
+          return '<li class="' + cls + '">' + esc(ROUND_META[r].short) + '</li>';
+        }).join("") + '</ol>' +
+        '<p class="discussion-meta">' + esc(meta.desc) + '</p>' +
+        (session.goal ? '<p class="discussion-meta"><b>الهدف:</b> ' + esc(session.goal) + '</p>' : "") +
+        (session.constraints ? '<p class="discussion-meta"><b>القيود:</b> ' + esc(session.constraints) + '</p>' : "") +
+        (session.criteria ? '<p class="discussion-meta"><b>معايير القبول:</b> ' + esc(session.criteria) + '</p>' : "") +
+        '<div class="discussion-participants" aria-label="المشاركون وحالة ردهم">' +
+        participants.map(function (seat) {
+          var replied = round <= 3 ? !!discussionReplyOf(session, round, seat.id)
+            : !!discussionReplyOf(session, 3, seat.id);
+          var skipped = skippedInRound(session, Math.min(round, 3)).indexOf(seat.id) !== -1;
+          var role = discussionRoleLabel(session, seat.id);
+          return '<span class="disc-participant' + (replied ? " has-replied" : "") + '">' +
+            '<span class="avatar disc-avatar" style="background:' + esc(seat.color) + '" aria-hidden="true">' + esc(initial(seat.name)) + '</span>' +
+            '<span><b>' + esc(seatLabel(seat)) + '</b>' +
+            (role ? '<small>' + esc(role) + '</small>' : "") +
+            '<small>' + esc(seat.connectionLabel) + ' · ' +
+            (replied ? "رد في الجولة " + Math.min(round, 3) : skipped ? "تم تخطيه بتأكيد Ali" : "بانتظار الرد") +
+            '</small></span></span>';
+        }).join("") + '</div>';
+
+      var thread = '<div class="discussion-thread">';
+      [1, 2, 3].forEach(function (r) {
+        var replies = discussionRepliesFor(session.id, r);
+        if (!replies.length && r > round) return;
+        thread += '<h4>الجولة ' + r + ': ' + esc(ROUND_META[r].name) + '</h4>';
+        if (!replies.length) {
+          thread += '<p class="disc-empty">لا ردود مسجلة في الجولة دي لسه. ولّد حزمة كل مشارك وسلّمها بطريقته، والصق رده هنا باسمه.</p>';
+        }
+        thread += replies.map(function (reply) {
+          var seat = seatById(reply.seatId);
+          return '<article class="disc-reply"' + (seat ? ' style="border-inline-start:4px solid ' + esc(seat.color) + '"' : "") + '>' +
+            '<div class="msg-name"><span' + (seat ? ' style="color:' + esc(seat.color) + '"' : "") + '>' +
+            esc(seat ? seatLabel(seat) : reply.seatId) + '</span>' +
+            '<span class="hint">' + esc(fmtDate(reply.createdAt)) + '</span></div>' +
+            '<div class="msg-body">' + highlightMentions(esc(reply.body)) + '</div></article>';
+        }).join("");
+        var skipped = skippedInRound(session, r);
+        if (skipped.length) {
+          thread += '<p class="disc-skipped">تخطى Ali صراحة في الجولة ' + r + ': ' +
+            esc(skipped.map(function (id) { var s = seatById(id); return s ? seatLabel(s) : id; }).join("، ")) +
+            ' — لا رأي منسوبًا لهم.</p>';
+        }
+      });
+      if (session.synthesis || round === 4) {
+        thread += '<h4>الجولة ٤: تركيب Muse وتوصيته</h4>' +
+          (session.synthesis
+            ? '<article class="disc-reply disc-synthesis"><div class="msg-body">' + esc(session.synthesis) + '</div></article>'
+            : '<p class="disc-empty">لسه مفيش تركيب. ولّد حزمة الجولة ٤ لـ Muse، والصق تركيبه تحت.</p>');
+      }
+      thread += '</div>';
+
+      var controls = "";
+      if (session.status === "active" && round <= 3) {
+        var firstMissing = missing[0] || (participants[0] && participants[0].id) || "";
+        controls =
+          '<div class="discussion-controls">' +
+          '<div class="form-row"><label>حزمة الجولة ' + round + ' لعضو' +
+          '<select data-disc-packet-seat>' + discussionSeatOptions(session, firstMissing) + '</select></label>' +
+          '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="packet">توليد الحزمة</button></div>' +
+          '<label>نص الحزمة<textarea data-disc-packet rows="9" readonly placeholder="اختر عضوًا وولّد حزمته. في الجولة ١ لا تحتوي حزمة أي عضو على اقتراحات غيره."></textarea></label>' +
+          '<div class="form-row"><button type="button" class="btn btn-ghost-light btn-small" data-disc-act="copy-packet">نسخ الحزمة</button>' +
+          '<span class="hint" data-disc-hint role="status">سلّم الحزمة بطريقة العضو الصادقة أعلاه؛ لا إرسال تلقائيًا مدّعى هنا.</span></div>' +
+          '<form data-disc-reply-form><div class="form-row"><label>رد وصل من' +
+          '<select name="seat">' + discussionSeatOptions(session, firstMissing) + '</select></label></div>' +
+          '<label>نص رد الجولة ' + round + '<textarea name="body" rows="5" required placeholder="الصق رد العضو كما وصل باسمه ومنشنه، دون تعديل."></textarea></label>' +
+          '<button type="submit" class="btn btn-accent btn-small">تسجيل الرد في الخيط</button></form>' +
+          '<div class="discussion-advance"><p class="hint">رد ' + repliedCount + ' من ' + participants.length +
+          ' في الجولة ' + round + (missing.length ? ' · بانتظار: ' + esc(missing.map(function (id) {
+            var s = seatById(id); return s ? s.name : id;
+          }).join("، ")) : ' · اكتملت ردود الجولة') + '.</p>' +
+          '<button type="button" class="btn btn-accent btn-small" data-disc-act="advance"' + (missing.length ? " disabled" : "") + '>ابدأ الجولة التالية</button>' +
+          (missing.length ? '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="skip-advance">تخطي المتأخرين بتأكيد Ali وابدأ التالية</button>' : "") +
+          '</div></div>';
+      } else if (session.status === "synthesis" || session.status === "changes_requested") {
+        controls =
+          '<div class="discussion-controls">' +
+          (session.status === "changes_requested"
+            ? '<p class="gate">طلب Ali تعديلًا على التركيب. عدّل النص تحت وأعد إرساله للاعتماد، أو ارجع للجولة ٣ لمزيد من الرد والتعديل من المشاركين.</p>' : "") +
+          '<div class="form-row"><button type="button" class="btn btn-ghost-light btn-small" data-disc-act="synthesis-packet">توليد حزمة تركيب Muse</button>' +
+          '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="copy-packet">نسخ الحزمة</button>' +
+          '<span class="hint" data-disc-hint role="status"></span></div>' +
+          '<label>حزمة الجولة ٤<textarea data-disc-packet rows="9" readonly placeholder="حزمة التركيب تجمع الجولات الثلاث ومصفوفة المقارنة والرأي المخالف."></textarea></label>' +
+          '<label>تركيب Muse الرئيس وتوصيته<textarea data-disc-synthesis rows="8" placeholder="التوافق، الاختلافات، مصفوفة المقارنة بمعايير القبول، التوصية، الرأي المخالف، والمخاطر...">' +
+          esc(session.synthesis || "") + '</textarea></label>' +
+          '<div class="form-row"><button type="button" class="btn btn-accent btn-small" data-disc-act="submit-synthesis">إرسال التركيب لاعتماد Ali</button>' +
+          '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="back-round3">رجوع للجولة ٣</button></div></div>';
+      } else if (session.status === "awaiting_approval") {
+        controls =
+          '<div class="discussion-controls gate"><strong>بوابة اعتماد Ali:</strong> التركيب جاهز فوق. لا تنفيذ خارجي قبل قرارك.' +
+          '<div class="form-row discussion-decision">' +
+          '<button type="button" class="btn btn-ok btn-small" data-disc-act="approve">اعتمد</button>' +
+          '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="changes">عدّل</button>' +
+          '<button type="button" class="btn btn-bad btn-small" data-disc-act="reject">ارفض</button>' +
+          '</div></div>';
+      } else if (session.status === "approved" || session.status === "rejected") {
+        controls = '<p class="discussion-meta"><b>قرار Ali:</b> ' +
+          (session.status === "approved" ? "اعتمد التركيب" : "رفض التركيب") +
+          '. أي تنفيذ خارجي خطوة منفصلة باعتماد صريح على خطته.</p>';
+      }
+      return head + thread + controls + '</article>';
+    }).join("");
+  }
+
 
   // ---------- رسائل الشات ----------
   function highlightMentions(escaped) {
@@ -591,6 +907,7 @@
     $("modeNote").textContent = store.modeLabel;
     renderRooms();
     renderChips();
+    renderDiscussions();
     renderMessages(!!scrollBottom);
     renderRecipientsPreview();
     renderStats();
@@ -605,7 +922,8 @@
   function refresh(scrollBottom) {
     return Promise.all([
       store.listSeats(), store.listProjects(), store.listMessages(),
-      store.listTasks(), store.listResponses(), store.listActivity()
+      store.listTasks(), store.listResponses(), store.listActivity(),
+      store.listDiscussions(), store.listDiscussionReplies()
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
@@ -613,6 +931,8 @@
       state.tasks = parts[3];
       state.responses = parts[4];
       state.activity = parts[5];
+      state.discussions = parts[6] || [];
+      state.discussionReplies = parts[7] || [];
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -908,6 +1228,252 @@
       return refresh(false);
     });
   });
+
+  // ---------- أحداث جلسات النقاش ----------
+  var discussionDialog = $("discussionDialog");
+  function discussionRoleOptions(selected) {
+    return '<option value="">— بلا دور خاص —</option>' + state.seats.map(function (s) {
+      return '<option value="' + esc(s.id) + '"' + (s.id === selected ? " selected" : "") + ">" +
+        esc(seatLabel(s)) + "</option>";
+    }).join("");
+  }
+  function openDiscussionDialog() {
+    $("discParticipants").innerHTML = state.seats.map(function (s) {
+      return '<label class="check-label disc-check"><input type="checkbox" name="participant" value="' +
+        esc(s.id) + '" checked> <span><b>' + esc(seatLabel(s)) + '</b> <span class="hint">' +
+        esc(s.role) + ' · ' + esc(s.connectionLabel) + '</span></span></label>';
+    }).join("");
+    $("discRedTeam").innerHTML = discussionRoleOptions("claude");
+    $("discFactChecker").innerHTML = discussionRoleOptions("gemini");
+    $("discFormError").hidden = true;
+    if (typeof discussionDialog.showModal === "function") discussionDialog.showModal();
+    else discussionDialog.setAttribute("open", "");
+  }
+  function closeDiscussionDialog() {
+    if (typeof discussionDialog.close === "function") discussionDialog.close();
+    else discussionDialog.removeAttribute("open");
+  }
+  $("addDiscussionBtn").addEventListener("click", openDiscussionDialog);
+  $("discCancelBtn").addEventListener("click", closeDiscussionDialog);
+  $("discussionForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var title = $("discTitle").value.trim();
+    var question = $("discQuestion").value.trim();
+    var participantIds = Array.prototype.slice.call(
+      e.target.querySelectorAll('input[name="participant"]:checked')
+    ).map(function (input) { return input.value; });
+    var redTeamSeatId = $("discRedTeam").value;
+    var factCheckerSeatId = $("discFactChecker").value;
+    [redTeamSeatId, factCheckerSeatId].forEach(function (seatId) {
+      if (seatId && participantIds.indexOf(seatId) === -1) participantIds.push(seatId);
+    });
+    if (!title || !question || participantIds.length < 2) {
+      var err = $("discFormError");
+      err.textContent = "اكتب عنوانًا وسؤالًا، واختار مشاركين اثنين على الأقل حتى يكون في نقد متبادل حقيقي.";
+      err.hidden = false;
+      return;
+    }
+    var room = currentRoom();
+    store.createDiscussion({
+      roomId: state.roomId, title: title, question: question,
+      goal: $("discGoal").value.trim(),
+      constraints: $("discConstraints").value.trim(),
+      criteria: $("discCriteria").value.trim(),
+      participantIds: participantIds,
+      redTeamSeatId: redTeamSeatId, factCheckerSeatId: factCheckerSeatId,
+      roundsTotal: 4, currentRound: 1, status: "active",
+      skipped: [], synthesis: "", decision: "", decisionNote: ""
+    }).then(function (session) {
+      var names = participantIds.map(function (id) {
+        var s = seatById(id); return s ? seatLabel(s) : id;
+      }).join("، ");
+      return systemMessage(state.roomId,
+        "بدأت جلسة نقاش ونقد متبادل: «" + title + "» في غرفة «" + (room ? room.name : state.roomId) +
+        "». المشاركون: " + names + ". الجولة ١ اقتراحات مستقلة: حزمة كل عضو لا تحتوي اقتراحات غيره. " +
+        "لا أحد رادًّا تلقائيًا؛ كل حزمة تُسلَّم بطريقة عضوها وكل رد يُسجَّل باسمه، والقرار الأخير عند Ali.",
+        "جلسة نقاش · الجولة ١").then(function () { return session; });
+    }).then(function (session) {
+      return store.logActivity("Ali", "بدء جلسة نقاش",
+        "بدأ «" + title + "» بمشاركة " + participantIds.length +
+        " أعضاء، ٤ جولات: استقلال ثم نقد ثم تعديل ثم تركيب واعتماد.", state.roomId);
+    }).then(function () {
+      e.target.reset();
+      closeDiscussionDialog();
+      return refresh(false);
+    }).then(function () {
+      var card = document.querySelector("[data-discussion]");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  function advanceDiscussion(session, skipMissing) {
+    var round = session.currentRound || 1;
+    var missing = missingInRound(session, round);
+    if (missing.length && !skipMissing) return Promise.resolve(false);
+    var skipped = (session.skipped || []).slice();
+    var chain = Promise.resolve();
+    if (missing.length && skipMissing) {
+      skipped = skipped.filter(function (x) { return x.round !== round; });
+      skipped.push({ round: round, seatIds: missing.slice(), confirmedBy: "Ali", at: new Date().toISOString() });
+      var missingNames = missing.map(function (id) {
+        var s = seatById(id); return s ? seatLabel(s) : id;
+      }).join("، ");
+      chain = chain.then(function () {
+        return store.logActivity("Ali", "تخطي متأخرين في جلسة نقاش",
+          "أكد Ali صراحة تخطي " + missingNames + " في الجولة " + round +
+          " من جلسة «" + session.title + "» والانتقال للجولة التالية، دون نسبة رأي لهم.", session.roomId);
+      }).then(function () {
+        return systemMessage(session.roomId,
+          "تخطى Ali صراحة في الجولة " + round + " من جلسة «" + session.title + "»: " + missingNames +
+          ". لا رأي منسوبًا لهم في التركيب.", "جلسة نقاش · تخطي مؤكد");
+      });
+    }
+    var nextRound = Math.min(4, round + 1);
+    return chain.then(function () {
+      return store.updateDiscussion(session.id, {
+        currentRound: nextRound,
+        status: nextRound === 4 ? "synthesis" : "active",
+        skipped: skipped
+      });
+    }).then(function () {
+      return systemMessage(session.roomId,
+        "انتقلت جلسة «" + session.title + "» إلى الجولة " + nextRound + ": " +
+        ROUND_META[nextRound].name + ". " + ROUND_META[nextRound].desc,
+        "جلسة نقاش · الجولة " + nextRound);
+    }).then(function () {
+      return store.logActivity("Muse", "تقدم جلسة نقاش",
+        "«" + session.title + "» انتقلت من الجولة " + round + " إلى الجولة " + nextRound +
+        " (" + ROUND_META[nextRound].name + ").", session.roomId);
+    }).then(function () { return refresh(false); }).then(function () { return true; });
+  }
+
+  $("discussionsList").addEventListener("submit", function (e) {
+    var form = e.target.closest("[data-disc-reply-form]");
+    if (!form) return;
+    e.preventDefault();
+    var card = form.closest("[data-discussion]");
+    var session = discussionById(card.getAttribute("data-discussion"));
+    if (!session || session.status !== "active" || session.currentRound > 3) return;
+    var fd = new FormData(form);
+    var seatId = String(fd.get("seat") || "");
+    var body = String(fd.get("body") || "").trim();
+    var seat = seatById(seatId);
+    if (!seat || !body || (session.participantIds || []).indexOf(seatId) === -1) return;
+    var round = session.currentRound || 1;
+    store.createDiscussionReply({
+      sessionId: session.id, roomId: session.roomId, round: round, seatId: seatId, body: body
+    }).then(function () {
+      return systemMessage(session.roomId,
+        "سُجل رد " + seatLabel(seat) + " في الجولة " + round + " (" + ROUND_META[round].name +
+        ") من جلسة «" + session.title + "» وظهر في خيطها. طريقة توصيله: " + seat.connectionLabel + ".",
+        "جلسة نقاش · رد مسجل");
+    }).then(function () {
+      return store.logActivity(seat.name, "رد في جلسة نقاش",
+        "رد في الجولة " + round + " من «" + session.title + "» وسُجل باسمه ومنشنه.", session.roomId);
+    }).then(function () { return refresh(false); });
+  });
+
+  $("discussionsList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-disc-act]");
+    if (!btn || btn.disabled) return;
+    var card = btn.closest("[data-discussion]");
+    var session = discussionById(card.getAttribute("data-discussion"));
+    if (!session) return;
+    var act = btn.getAttribute("data-disc-act");
+    var packetBox = card.querySelector("[data-disc-packet]");
+    var hint = card.querySelector("[data-disc-hint]");
+
+    if (act === "packet") {
+      var select = card.querySelector("[data-disc-packet-seat]");
+      var seat = seatById(select ? select.value : "");
+      if (!seat || !packetBox) return;
+      packetBox.value = buildDiscussionPacket(session, seat);
+      if (hint) hint.textContent = "حزمة الجولة " + session.currentRound + " جاهزة لـ " + seatLabel(seat) +
+        " بطريقته: " + methodLabel(seat) + " (" + seat.connectionLabel + "). لم تُرسل تلقائيًا.";
+      packetBox.focus(); packetBox.select();
+      return;
+    }
+    if (act === "synthesis-packet") {
+      var muse = seatById("muse") || seatById((session.participantIds || [])[0]);
+      if (!muse || !packetBox) return;
+      packetBox.value = buildDiscussionPacket(session, muse);
+      if (hint) hint.textContent = "حزمة تركيب الجولة ٤ جاهزة لـ Muse الرئيس، وتجمع الجولات الثلاث والرأي المخالف.";
+      packetBox.focus(); packetBox.select();
+      return;
+    }
+    if (act === "copy-packet") {
+      if (!packetBox || !packetBox.value) {
+        if (hint) hint.textContent = "ولّد الحزمة أولًا.";
+        return;
+      }
+      packetBox.select();
+      copyText(packetBox.value, hint, "نُسخت الحزمة. سلّمها للعضو بطريقته، ورده الصقه في خيط الجلسة باسمه.");
+      return;
+    }
+    if (act === "advance") { advanceDiscussion(session, false); return; }
+    if (act === "skip-advance") {
+      var missing = missingInRound(session, session.currentRound || 1);
+      var names = missing.map(function (id) {
+        var s = seatById(id); return s ? seatLabel(s) : id;
+      }).join("، ");
+      if (!window.confirm("تأكيد Ali: تخطي المتأخرين في الجولة " + session.currentRound +
+          " (" + names + ") والانتقال للجولة التالية؟ سيُسجل التخطي في النشاط ولن يُنسب لهم رأي.")) return;
+      advanceDiscussion(session, true);
+      return;
+    }
+    if (act === "submit-synthesis") {
+      var synthesisBox = card.querySelector("[data-disc-synthesis]");
+      var synthesis = synthesisBox ? synthesisBox.value.trim() : "";
+      if (!synthesis) {
+        if (hint) hint.textContent = "اكتب تركيب Muse أو الصقه أولًا قبل إرساله لاعتماد Ali.";
+        if (synthesisBox) synthesisBox.focus();
+        return;
+      }
+      store.updateDiscussion(session.id, {
+        synthesis: synthesis, status: "awaiting_approval", currentRound: 4, decision: ""
+      }).then(function () {
+        return systemMessage(session.roomId,
+          "تركيب Muse لجلسة «" + session.title + "» جاهز في خيطها وبانتظار قرار Ali: اعتمد / عدّل / ارفض. لا تنفيذ خارجي قبل القرار.",
+          "جلسة نقاش · بانتظار اعتماد Ali");
+      }).then(function () {
+        return store.logActivity("Muse", "تركيب جلسة نقاش",
+          "قدم تركيب «" + session.title + "» وتوصيته لبوابة اعتماد Ali.", session.roomId);
+      }).then(function () { return refresh(false); });
+      return;
+    }
+    if (act === "back-round3") {
+      store.updateDiscussion(session.id, { currentRound: 3, status: "active", decision: "" })
+        .then(function () {
+          return store.logActivity("Ali", "إرجاع جلسة نقاش",
+            "أرجع «" + session.title + "» إلى الجولة ٣ لمزيد من الرد والتعديل قبل التركيب.", session.roomId);
+        }).then(function () { return refresh(false); });
+      return;
+    }
+    if (act === "approve" || act === "changes" || act === "reject") {
+      var decision = act === "approve" ? "approved" : act === "changes" ? "changes" : "rejected";
+      var status = act === "approve" ? "approved" : act === "changes" ? "changes_requested" : "rejected";
+      var label = act === "approve" ? "اعتمد" : act === "changes" ? "طلب تعديل" : "رفض";
+      store.updateDiscussion(session.id, { status: status, decision: decision })
+        .then(function () {
+          return store.createDecision({
+            roomId: session.roomId, responseId: null, taskId: null,
+            decision: decision === "changes" ? "note" : decision,
+            note: label + " Ali تركيب جلسة النقاش «" + session.title + "» بعد ٤ جولات: اقتراحات مستقلة، نقد متبادل، رد وتعديل، تركيب Muse."
+          });
+        }).then(function () {
+          return systemMessage(session.roomId,
+            "قرار Ali في جلسة «" + session.title + "»: " + label + " التركيب." +
+            (act === "approve" ? " أي تنفيذ خارجي خطوة منفصلة باعتماد صريح على خطته." :
+             act === "changes" ? " التركيب قابل للتعديل وإعادة الإرسال للاعتماد، أو الرجوع للجولة ٣." :
+             " أُغلقت الجلسة دون تنفيذ."),
+            "جلسة نقاش · قرار Ali");
+        }).then(function () {
+          return store.logActivity("Ali", "قرار في جلسة نقاش",
+            label + " تركيب «" + session.title + "».", session.roomId);
+        }).then(function () { return refresh(false); });
+    }
+  });
+
 
   // ---------- التبويبات المساندة ----------
   document.querySelectorAll(".support-tabs [data-tab]").forEach(function (btn) {
