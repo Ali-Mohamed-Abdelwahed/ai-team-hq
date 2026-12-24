@@ -124,7 +124,7 @@
       <!-- أدوات مساندة في الشريط الجانبي: تفتح درجًا فوق الشات -->
   <nav class="support-tabs" role="tablist" aria-label="أقسام مساندة">
     <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
-    <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام</button>
+    <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام <span class="tab-badge" id="taskApprovalBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="memory" aria-selected="false">ذاكرة الغرفة <span class="tab-badge" id="memoryBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="responses" aria-selected="false">الردود والاعتماد <span class="tab-badge" id="pendingBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
@@ -228,8 +228,18 @@
   <section id="tab-tasks" class="support-panel" hidden>
     <div class="section-head">
       <h2>المهام</h2>
-      <p>مهام كل غرفة لوحدها. صفِّ بالغرفة والعضو والحالة، وأسند، وولّد حزمة مهمة عامة بسياق غرفتها.</p>
+      <p>مهام كل غرفة لوحدها. النقاش والبحث والاقتراح داخل المقر مهمة داخلية آمنة بلا اعتماد. أي فولدر أو قراءة/تعديل ملفات أو إرسال/نشر/دفع/تغيير حساب خارجي مهمة تنفيذ: بطاقة واحدة بنطاقها الدقيق واعتماد Ali مرة واحدة قبل الاستلام، ولا allow-always.</p>
     </div>
+
+    <section class="approval-inbox" aria-labelledby="approvalInboxTitle">
+      <div class="approval-inbox-head">
+        <h3 id="approvalInboxTitle">مستني اعتمادك</h3>
+        <span class="hint" id="approvalInboxCount"></span>
+      </div>
+      <p class="hint">كل بطاقة تسمي المهمة والفولدر الدقيق إن وجد وقراءة أم تعديل والملفات/النطاق وأي فعل خارجي والنتيجة والمنفذ والمراجع وحالة المراجعة. «اعتمد مرة» لهذه النسخة فقط؛ أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>
+      <p class="task-migration-note" id="taskMigrationNote" role="status" hidden></p>
+      <div class="approval-list" id="approvalInboxList"></div>
+    </section>
 
     <form id="addTaskForm" class="card form-card">
       <h3>مهمة جديدة</h3>
@@ -242,6 +252,42 @@
       <label>معايير القبول
         <textarea name="criteria" rows="2" placeholder="كيف نعرف أن المهمة تمت صح؟"></textarea>
       </label>
+      <fieldset class="task-scope-fields">
+        <legend>نطاق التنفيذ وبطاقة الاعتماد</legend>
+        <p class="hint">الافتراضي الآمن: داخلية بلا فولدر ولا تنفيذ خارجي. Antigravity افتراضيًا فولدر اختبار فقط ولا تنفيذ خارجي؛ وإن كتبت فولدر الاختبار هنا فهو ما زال نطاق تنفيذ يظهر في البطاقة وينتظر اعتمادك مرة واحدة.</p>
+        <div class="form-row">
+          <label>نوع المهمة
+            <select name="scopeKind" id="addTaskScopeKind">
+              <option value="internal" selected>داخلية آمنة: نقاش/بحث/اقتراح داخل المقر</option>
+              <option value="execution">تنفيذ: فولدر أو ملفات أو فعل خارجي</option>
+            </select>
+          </label>
+          <label>المراجع المستقل
+            <select name="reviewer" id="addTaskReviewer"></select>
+          </label>
+        </div>
+        <div class="form-row">
+          <label>الفولدر الدقيق إن وجد
+            <input name="workspacePath" maxlength="500" placeholder="مثال: D:\Ali Things\antigravity-test">
+          </label>
+          <label>الوصول للفولدر
+            <select name="workspaceAccess">
+              <option value="none" selected>لا وصول ملفات</option>
+              <option value="read">قراءة فقط</option>
+              <option value="edit">قراءة وتعديل</option>
+            </select>
+          </label>
+        </div>
+        <label>الملفات / النطاق بالضبط
+          <textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="أسماء الملفات أو حدود العمل المسموحة، وما هو خارج النطاق"></textarea>
+        </label>
+        <label>أي إرسال / نشر / دفع / تغيير حساب خارجي
+          <textarea name="externalActions" rows="2" maxlength="2000" placeholder="اكتب الفعل الخارجي الدقيق والمستلم/الوجهة إن وجد، أو اتركه فارغًا ليعني: لا فعل خارجي"></textarea>
+        </label>
+        <label>النتيجة المتوقعة
+          <textarea name="expectedResult" rows="2" maxlength="2000" placeholder="ما الذي سيُسلَّم كمرجع artifact ونسخة/بصمة للمراجعة المستقلة؟"></textarea>
+        </label>
+      </fieldset>
       <div class="form-row">
         <label>الغرفة / المشروع
           <select name="room" id="addTaskRoom"></select>
@@ -575,6 +621,7 @@
 <!-- مكتبة supabase-js الرسمية من CDN: تُستخدم فقط إن مُلئ config.js،
      وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="task-workflow.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->

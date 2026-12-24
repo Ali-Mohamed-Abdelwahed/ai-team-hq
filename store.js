@@ -21,7 +21,8 @@
 (function () {
   "use strict";
 
-  var TASK_STATUSES = ["جديدة", "مسندة", "قيد التنفيذ", "بانتظار الرد", "بانتظار الاعتماد", "منجزة"];
+  var TASK_STATUSES = ["جديدة", "مسندة", "قيد التنفيذ", "بانتظار الرد", "بانتظار الاعتماد", "منجزة", "مرفوضة"];
+  var taskWorkflow = window.HQTaskWorkflow || null;
   var RESPONSE_STATUSES = ["جديد", "قيد المراجعة", "معتمد", "مرفوض"];
   var METHODS = {
     chat: "محادثة Muse",
@@ -442,20 +443,106 @@
       saveLocal(db);
       return Promise.resolve(msg);
     },
-    listTasks: function () { return Promise.resolve(loadLocal().tasks); },
+    getTaskApprovalAvailability: function () { return Promise.resolve(true); },
+    listTasks: function () {
+      return Promise.resolve(loadLocal().tasks.map(function (t) {
+        return taskWorkflow ? taskWorkflow.defaultsForTask(t) : t;
+      }));
+    },
     createTask: function (task) {
       var db = loadLocal();
-      task.id = uid("task");
-      task.createdAt = new Date().toISOString();
-      db.tasks.unshift(task);
+      var prepared = taskWorkflow
+        ? taskWorkflow.prepareNewTask(task, new Date().toISOString())
+        : Object.assign({}, task);
+      prepared.id = uid("task");
+      prepared.createdAt = new Date().toISOString();
+      prepared.updatedAt = prepared.createdAt;
+      db.tasks.unshift(prepared);
       saveLocal(db);
-      return Promise.resolve(task);
+      return Promise.resolve(prepared);
     },
     updateTask: function (id, patch) {
       var db = loadLocal();
-      var t = db.tasks.filter(function (x) { return x.id === id; })[0];
-      if (t) { Object.assign(t, patch); saveLocal(db); }
-      return Promise.resolve(t || null);
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1) return Promise.resolve(null);
+      var current = taskWorkflow ? taskWorkflow.defaultsForTask(db.tasks[index]) : db.tasks[index];
+      var scopeKeys = ["title", "description", "criteria", "roomId", "assignee",
+        "scopeKind", "workspacePath", "workspaceAccess", "scopeFiles",
+        "externalActions", "expectedResult", "reviewerSeatId"];
+      var editsScope = scopeKeys.some(function (key) { return key in patch; });
+      var next;
+      if (taskWorkflow && editsScope) {
+        // تعديل تعريف/نطاق/منفذ/مراجع المهمة يبطل اعتماد النسخة
+        // السابقة ويوقف الاستلام، تمامًا كما تفعل RPC الخادمية.
+        next = taskWorkflow.editScope(current, patch, new Date().toISOString());
+      } else {
+        next = Object.assign({}, current, patch);
+        if (taskWorkflow && patch.status && current.status === "مرفوضة") {
+          return Promise.reject(taskWorkflow.workflowError(
+            "task_rejected_scope_must_be_edited",
+            "المهمة مرفوضة النطاق؛ عدّل نطاقها أولًا لترجع بطاقة اعتماد جديدة."));
+        }
+        if (taskWorkflow && patch.status === "منجزة" &&
+            taskWorkflow.requiresApproval(next) &&
+            !(taskWorkflow.approvalGateSatisfied(next) && next.reviewStatus === "go" &&
+              next.reviewedArtifactRef === next.artifactRef &&
+              next.reviewedArtifactVersion === next.artifactVersion && next.artifactRef)) {
+          return Promise.reject(taskWorkflow.workflowError(
+            "independent_review_go_required",
+            "مهمة التنفيذ لا تُغلق قبل اعتماد Ali وGO مراجع مستقل على نسخة النتيجة الحالية."));
+        }
+        if (taskWorkflow && patch.status && patch.status !== "بانتظار الاعتماد" &&
+            !taskWorkflow.approvalGateSatisfied(next)) {
+          return Promise.reject(taskWorkflow.workflowError(
+            "task_not_approved", "المهمة بانتظار اعتماد Ali لنطاقها الحالي."));
+        }
+        next.updatedAt = new Date().toISOString();
+      }
+      db.tasks[index] = next;
+      saveLocal(db);
+      return Promise.resolve(next);
+    },
+    decideTaskApproval: function (id, decision, expectedScopeVersion, note) {
+      var db = loadLocal();
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
+      try {
+        db.tasks[index] = taskWorkflow.decideApproval(
+          db.tasks[index], decision, expectedScopeVersion, note, new Date().toISOString());
+      } catch (err) { return Promise.reject(err); }
+      saveLocal(db);
+      return Promise.resolve(db.tasks[index]);
+    },
+    claimTask: function (id, seatId, leaseSeconds) {
+      var db = loadLocal();
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
+      try { db.tasks[index] = taskWorkflow.claimTask(db.tasks[index], seatId, leaseSeconds, new Date()); }
+      catch (err) { return Promise.reject(err); }
+      saveLocal(db);
+      return Promise.resolve(db.tasks[index]);
+    },
+    submitTaskArtifact: function (id, seatId, claimVersion, artifact) {
+      var db = loadLocal();
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
+      try {
+        db.tasks[index] = taskWorkflow.submitArtifact(
+          db.tasks[index], seatId, claimVersion, artifact, new Date());
+      } catch (err) { return Promise.reject(err); }
+      saveLocal(db);
+      return Promise.resolve(db.tasks[index]);
+    },
+    reviewTask: function (id, reviewerSeatId, decision, artifact, note) {
+      var db = loadLocal();
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
+      try {
+        db.tasks[index] = taskWorkflow.reviewArtifact(
+          db.tasks[index], reviewerSeatId, decision, artifact, note, new Date());
+      } catch (err) { return Promise.reject(err); }
+      saveLocal(db);
+      return Promise.resolve(db.tasks[index]);
     },
     listResponses: function () { return Promise.resolve(loadLocal().responses); },
     createResponse: function (resp) {
@@ -653,10 +740,69 @@
       };
     }
     function taskFromRow(r) {
-      return {
+      var task = {
         id: r.id, roomId: r.project_id, title: r.title,
         description: r.description || "", criteria: r.acceptance_criteria || "",
-        status: r.status, assignee: r.assignee_seat_id || "", createdAt: r.created_at
+        status: r.status, assignee: r.assignee_seat_id || "", createdAt: r.created_at,
+        updatedAt: r.updated_at || null,
+        // قبل ترحيل task-approvals.sql تغيب هذه الأعمدة؛ القيم
+        // الافتراضية داخلية آمنة ولا تدّعي اعتمادًا أو قفلًا سابقًا.
+        scopeKind: r.scope_kind || "internal",
+        workspacePath: r.workspace_path || "",
+        workspaceAccess: r.workspace_access || "none",
+        scopeFiles: r.scope_files || "",
+        externalActions: r.external_actions || "",
+        expectedResult: r.expected_result || "",
+        reviewerSeatId: r.reviewer_seat_id || "",
+        scopeVersion: r.scope_version || 1,
+        approvalStatus: r.approval_status || "not_required",
+        approvedScopeVersion: r.approved_scope_version == null ? null : r.approved_scope_version,
+        approvalNote: r.approval_note || "",
+        approvalDecidedAt: r.approval_decided_at || null,
+        claimedBySeatId: r.claimed_by_seat_id || "",
+        claimVersion: r.claim_version || 0,
+        claimedAt: r.claimed_at || null,
+        claimExpiresAt: r.claim_expires_at || null,
+        artifactRef: r.artifact_ref || "",
+        artifactVersion: r.artifact_version || "",
+        artifactSubmittedBySeatId: r.artifact_submitted_by_seat_id || "",
+        artifactSubmittedAt: r.artifact_submitted_at || null,
+        resultSummary: r.result_summary || "",
+        reviewStatus: r.review_status || "not_started",
+        reviewedArtifactRef: r.reviewed_artifact_ref || "",
+        reviewedArtifactVersion: r.reviewed_artifact_version || "",
+        reviewedBySeatId: r.reviewed_by_seat_id || "",
+        reviewNote: r.review_note || "",
+        reviewedAt: r.reviewed_at || null,
+        approvalMigrationApplied: Object.prototype.hasOwnProperty.call(r, "scope_kind")
+      };
+      return taskWorkflow ? taskWorkflow.defaultsForTask(task) : task;
+    }
+    var taskApprovalAvailability = null;
+    function isMissingTaskApprovalMigration(err) {
+      var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+      return /create_hq_task|update_hq_task_scope|decide_hq_task_approval|update_hq_task_status|claim_hq_task|scope_kind|PGRST202|42P01|42703|does not exist|schema cache/i.test(raw);
+    }
+    function rpcTask(name, args) {
+      if (!client || typeof client.rpc !== "function") {
+        return Promise.reject(new Error("RPC غير متاحة في عميل Supabase."));
+      }
+      return client.rpc(name, args).then(function (res) {
+        if (res.error) throw res.error;
+        var row = Array.isArray(res.data) ? res.data[0] : res.data;
+        if (!row) throw new Error("لم ترجع RPC المهمة أي صف.");
+        return taskFromRow(row);
+      });
+    }
+    function taskScopeArgs(task) {
+      return {
+        p_scope_kind: task.scopeKind || "internal",
+        p_workspace_path: task.workspacePath || "",
+        p_workspace_access: task.workspaceAccess || "none",
+        p_scope_files: task.scopeFiles || "",
+        p_external_actions: task.externalActions || "",
+        p_expected_result: task.expectedResult || "",
+        p_reviewer_seat_id: task.reviewerSeatId || null
       };
     }
     function responseFromRow(r) {
@@ -825,6 +971,24 @@
           routing_status: msg.routingStatus || ""
         }).select()).then(messageFromRow);
       },
+      getTaskApprovalAvailability: function () {
+        if (taskApprovalAvailability !== null) {
+          return Promise.resolve(taskApprovalAvailability);
+        }
+        // فحص عمود بلا صفوف: قبل الترحيل يرجع خطأ عمود/مخطط،
+        // وبعده ينجح حتى لو جدول المهام فارغًا. لا كتابة هنا.
+        return rows(client.from("tasks").select("scope_kind").limit(0))
+          .then(function () {
+            taskApprovalAvailability = true;
+            return true;
+          }).catch(function (err) {
+            if (isMissingTaskApprovalMigration(err)) {
+              taskApprovalAvailability = false;
+              return false;
+            }
+            throw err;
+          });
+      },
       listTasks: function () {
         return rows(client.from("tasks").select("*")
           .order("created_at", { ascending: false })).then(function (rs) {
@@ -832,22 +996,108 @@
         });
       },
       createTask: function (task) {
-        return one(client.from("tasks").insert({
-          project_id: task.roomId, title: task.title,
-          description: task.description || "",
-          acceptance_criteria: task.criteria || "", status: task.status,
-          assignee_seat_id: task.assignee || null
-        }).select()).then(taskFromRow);
+        var prepared;
+        try {
+          prepared = taskWorkflow ? taskWorkflow.prepareNewTask(task) : task;
+        } catch (err) { return Promise.reject(err); }
+        var args = Object.assign({
+          p_project_id: prepared.roomId || null,
+          p_title: prepared.title,
+          p_description: prepared.description || "",
+          p_acceptance_criteria: prepared.criteria || "",
+          p_assignee_seat_id: prepared.assignee || null
+        }, taskScopeArgs(prepared));
+        return rpcTask("create_hq_task", args).then(function (created) {
+          taskApprovalAvailability = true;
+          return created;
+        }).catch(function (err) {
+          if (!isMissingTaskApprovalMigration(err)) throw err;
+          taskApprovalAvailability = false;
+          if (taskWorkflow && taskWorkflow.requiresApproval(prepared)) {
+            throw new Error("ترحيل اعتماد المهام غير مطبق بعد على Supabase، فلم تُنشأ مهمة التنفيذ. طبّق supabase/task-approvals.sql أولًا؛ المهام الداخلية الآمنة وحدها تعمل قبل الترحيل.");
+          }
+          // توافق قبل الترحيل: مهمة داخلية قديمة الحقول فقط،
+          // بلا ادعاء بطاقة اعتماد أو قفل أو مراجعة.
+          return one(client.from("tasks").insert({
+            project_id: prepared.roomId, title: prepared.title,
+            description: prepared.description || "",
+            acceptance_criteria: prepared.criteria || "", status: prepared.status,
+            assignee_seat_id: prepared.assignee || null
+          }).select()).then(taskFromRow);
+        });
       },
       updateTask: function (id, patch) {
-        var row = {};
-        if (patch.status) row.status = patch.status;
-        if ("assignee" in patch) row.assignee_seat_id = patch.assignee || null;
-        if (patch.roomId) row.project_id = patch.roomId;
-        if (patch.title) row.title = patch.title;
-        if ("description" in patch) row.description = patch.description || "";
-        if ("criteria" in patch) row.acceptance_criteria = patch.criteria || "";
-        return one(client.from("tasks").update(row).eq("id", id).select()).then(taskFromRow);
+        var scopeKeys = ["title", "description", "criteria", "roomId", "assignee",
+          "scopeKind", "workspacePath", "workspaceAccess", "scopeFiles",
+          "externalActions", "expectedResult", "reviewerSeatId"];
+        var editsScope = scopeKeys.some(function (key) { return key in patch; });
+        if (editsScope) {
+          // الواجهة ترسل تعريف المهمة كاملًا عند تحرير النطاق حتى
+          // لا تخمن RPC قيمًا ناقصة أو ترث اعتماد نسخة سابقة.
+          var args = Object.assign({
+            p_task_id: id,
+            p_project_id: patch.roomId || null,
+            p_title: patch.title || "",
+            p_description: patch.description || "",
+            p_acceptance_criteria: patch.criteria || "",
+            p_assignee_seat_id: patch.assignee || null
+          }, taskScopeArgs(patch));
+          return rpcTask("update_hq_task_scope", args).catch(function (err) {
+            if (!isMissingTaskApprovalMigration(err)) throw err;
+            taskApprovalAvailability = false;
+            var needsApproval = false;
+            try {
+              needsApproval = !!(taskWorkflow && taskWorkflow.requiresApproval(patch));
+            } catch (scopeErr) { throw scopeErr; }
+            if (needsApproval) {
+              throw new Error("ترحيل اعتماد المهام غير مطبق بعد، فلم يُعدَّل نطاق التنفيذ. طبّق supabase/task-approvals.sql أولًا.");
+            }
+            // قبل الترحيل تبقى المهمة الداخلية القديمة قابلة لتعديل
+            // تعريفها وإسنادها بالحقول القديمة فقط؛ لا نطاق تنفيذ
+            // ولا اعتماد ولا قفل يُدّعى من هذا المسار.
+            return one(client.from("tasks").update({
+              project_id: patch.roomId || null,
+              title: patch.title || "",
+              description: patch.description || "",
+              acceptance_criteria: patch.criteria || "",
+              assignee_seat_id: patch.assignee || null,
+              status: patch.assignee ? "مسندة" : "جديدة"
+            }).eq("id", id).select()).then(taskFromRow);
+          });
+        }
+        if (patch.status) {
+          return rpcTask("update_hq_task_status", {
+            p_task_id: id, p_status: patch.status
+          }).catch(function (err) {
+            if (!isMissingTaskApprovalMigration(err)) throw err;
+            taskApprovalAvailability = false;
+            return one(client.from("tasks").update({ status: patch.status })
+              .eq("id", id).select()).then(taskFromRow);
+          });
+        }
+        return Promise.reject(new Error("لا تعديل مهمة معروف في هذا الطلب."));
+      },
+      decideTaskApproval: function (id, decision, expectedScopeVersion, note) {
+        return rpcTask("decide_hq_task_approval", {
+          p_task_id: id, p_decision: decision,
+          p_expected_scope_version: expectedScopeVersion,
+          p_note: note || ""
+        }).catch(function (err) {
+          if (isMissingTaskApprovalMigration(err)) {
+            taskApprovalAvailability = false;
+            throw new Error("ترحيل اعتماد المهام غير مطبق بعد، فلم يُسجَّل قرار اعتماد. طبّق supabase/task-approvals.sql أولًا.");
+          }
+          throw err;
+        });
+      },
+      claimTask: function () {
+        return Promise.reject(new Error("استلام مهمة التنفيذ من الجسر الخادمي فقط بسر الكرسي، لا من متصفح Ali."));
+      },
+      submitTaskArtifact: function () {
+        return Promise.reject(new Error("تسليم نتيجة المهمة من الجسر الخادمي فقط بسر كرسي المنفذ."));
+      },
+      reviewTask: function () {
+        return Promise.reject(new Error("مراجعة المهمة من الجسر الخادمي فقط بسر كرسي المراجع المستقل."));
       },
       listResponses: function () {
         return rows(client.from("responses").select("*")
@@ -1034,7 +1284,8 @@
   function makeUnavailableStore(message) {
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "listTasks", "createTask",
-      "updateTask", "listResponses", "createResponse", "updateResponse",
+      "updateTask", "getTaskApprovalAvailability", "decideTaskApproval",
+      "claimTask", "submitTaskArtifact", "reviewTask", "listResponses", "createResponse", "updateResponse",
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion",
       "listDiscussionReplies", "createDiscussionReply", "subscribeMessages",

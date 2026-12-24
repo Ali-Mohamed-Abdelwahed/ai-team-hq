@@ -41,7 +41,7 @@
   var METHODS = window.HQ_METHODS || {};
   var state = {
     seats: [], projects: [], messages: [], deliveries: [], tasks: [], responses: [], activity: [],
-    discussions: [], discussionReplies: [], roomMemory: [],
+    discussions: [], discussionReplies: [], roomMemory: [], taskApprovalsAvailable: true,
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
     responseRoomFilter: "الكل", logRoomFilter: "الكل"
@@ -1288,7 +1288,7 @@
   }
 
   // ---------- حزم التسليم العامة ----------
-  function buildPacket(room, seat, title, body, criteria) {
+  function buildPacket(room, seat, title, body, criteria, task) {
     return [
       "حزمة من مقر فريق AI — غرفة «" + (room ? room.name : "المجلس العام") + "»",
       "إلى: " + seatLabel(seat) + " (" + seat.role + ")",
@@ -1305,6 +1305,20 @@
       "",
       "معايير القبول:",
       criteria || "(لم تُحدد بعد — اقترح معايير قابلة للتحقق في ردك)",
+      "",
+      task ? "نطاق المهمة وبوابة الاعتماد:" : "",
+      task ? "- النوع: " + (task.scopeKind === "execution" ? "تنفيذ" : "داخلية آمنة داخل المقر") +
+        " · نسخة النطاق: " + (task.scopeVersion || 1) +
+        " · حالة الاعتماد: " + approvalStatusLabel(task) : "",
+      task ? "- الفولدر الدقيق: " + (task.workspacePath || "لا فولدر") +
+        " · الوصول: " + workspaceAccessLabel(task.workspaceAccess) : "",
+      task ? "- الملفات/النطاق: " + (task.scopeFiles || "غير مذكورة") : "",
+      task ? "- فعل خارجي معتمد في البطاقة: " + (task.externalActions || "لا إرسال ولا نشر ولا دفع ولا تغيير حساب") : "",
+      task ? "- النتيجة المتوقعة: " + (task.expectedResult || "غير مذكورة") : "",
+      task ? "- المراجع المستقل: " + seatName(task.reviewerSeatId) +
+        " · حالة المراجعة: " + reviewStatusLabel(task) : "",
+      task ? "- أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ فورًا ويحتاج بطاقة اعتماد جديدة من Ali؛ لا allow-always." : "",
+      task ? "- الاستلام بقفل lease عبر الجسر، وتسليم النتيجة بمرجع artifact ونسخة/بصمة دقيقة، وGO المراجع المستقل على نفس النسخة فقط." : "",
       "",
       "قواعد ملزمة في أي مشروع:",
       "1. مخرجاتك مقترح يراجعه Muse ويعتمده Ali قبل أي نشر أو إرسال أو تنفيذ خارجي. لا تنفذ شيئًا حيًا بنفسك.",
@@ -1361,6 +1375,154 @@
         '" data-filter="' + esc(f) + '">' + esc(f) + "</button>";
     }).join("");
   }
+  function seatName(seatId) {
+    var seat = seatById(seatId);
+    return seat ? seatLabel(seat) : (seatId || "غير محدد");
+  }
+  function workspaceAccessLabel(access) {
+    return access === "read" ? "قراءة فقط"
+      : access === "edit" ? "قراءة وتعديل" : "لا وصول ملفات";
+  }
+  function approvalStatusLabel(task) {
+    if (!task || task.scopeKind !== "execution" && !task.workspacePath &&
+        (!task.workspaceAccess || task.workspaceAccess === "none") && !task.externalActions) {
+      return "لا اعتماد لازم: داخلية آمنة";
+    }
+    var map = {
+      pending: "بانتظار اعتماد Ali",
+      approved: "معتمدة مرة واحدة لنسخة النطاق " + (task.scopeVersion || 1),
+      changes_requested: "طلب Ali تعديل النطاق",
+      rejected: "رفض Ali هذا النطاق",
+      not_required: "لا اعتماد لازم"
+    };
+    return map[task.approvalStatus] || task.approvalStatus || "غير معروفة";
+  }
+  function reviewStatusLabel(task) {
+    var map = {
+      not_started: "لم تبدأ",
+      pending: "بانتظار مراجع مستقل",
+      go: "GO على النسخة الحالية",
+      no_go: "NO-GO على النسخة الحالية"
+    };
+    return map[task && task.reviewStatus] || "لم تبدأ";
+  }
+  function taskScopeHtml(task) {
+    var claim = task.claimedBySeatId
+      ? seatName(task.claimedBySeatId) + " · نسخة قفل " + (task.claimVersion || 0) +
+        " · lease حتى " + fmtDate(task.claimExpiresAt) +
+        (Date.parse(task.claimExpiresAt || "") > Date.now() ? " (سارٍ)" : " (منتهٍ، يمكن استلام جديد)")
+      : "غير مستلمة بقفل الآن";
+    var artifact = task.artifactRef
+      ? task.artifactRef + " · نسخة/بصمة " + (task.artifactVersion || "غير مذكورة") +
+        " · سلّمها " + seatName(task.artifactSubmittedBySeatId) +
+        (task.artifactSubmittedAt ? " في " + fmtDate(task.artifactSubmittedAt) : "")
+      : "لا نتيجة مسلمة بعد";
+    var rows = [
+      ["نوع المهمة", task.scopeKind === "execution"
+        ? "تنفيذ يحتاج اعتماد Ali مرة واحدة" : "داخلية آمنة: نقاش/بحث/اقتراح داخل المقر"],
+      ["نسخة النطاق", String(task.scopeVersion || 1)],
+      ["حالة الاعتماد", approvalStatusLabel(task) +
+        (task.approvalNote ? " · ملاحظة Ali: " + task.approvalNote : "")],
+      ["الفولدر الدقيق", task.workspacePath || "لا فولدر"],
+      ["قراءة أم تعديل", workspaceAccessLabel(task.workspaceAccess)],
+      ["الملفات / النطاق", task.scopeFiles || "غير مذكورة"],
+      ["إرسال/نشر/دفع/حساب خارجي", task.externalActions ||
+        "لا إرسال ولا نشر ولا دفع ولا تغيير حساب"],
+      ["النتيجة المتوقعة", task.expectedResult || "غير مذكورة"],
+      ["المنفذ المسند", seatName(task.assignee)],
+      ["الاستلام والقفل", claim],
+      ["النتيجة المسلمة", artifact],
+      ["ملخص النتيجة", task.resultSummary || "لا ملخص بعد"],
+      ["المراجع المستقل", seatName(task.reviewerSeatId)],
+      ["حالة المراجعة", reviewStatusLabel(task) +
+        (task.reviewedBySeatId ? " · راجعها " + seatName(task.reviewedBySeatId) : "") +
+        (task.reviewedArtifactVersion
+          ? " · نسخة مراجعة " + task.reviewedArtifactVersion : "") +
+        (task.reviewNote ? " · ملاحظة: " + task.reviewNote : "")]
+    ];
+    return '<dl class="task-scope-grid">' + rows.map(function (row) {
+      return "<div><dt>" + esc(row[0]) + "</dt><dd>" + esc(row[1]) + "</dd></div>";
+    }).join("") + "</dl>";
+  }
+  function approvalCardHtml(task) {
+    var room = roomById(task.roomId);
+    return '<article class="approval-card" data-approval-task="' + esc(task.id) + '">' +
+      '<div class="task-top"><h4>' + esc(task.title) + "</h4><span>" +
+      (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") +
+      '<span class="status-chip status-approval">نسخة نطاق ' + esc(task.scopeVersion || 1) +
+      "</span></span></div>" +
+      (task.description ? "<p>" + esc(task.description) + "</p>" : "") +
+      (task.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(task.criteria) + "</p>" : "") +
+      taskScopeHtml(task) +
+      '<label>ملاحظة قرارك (اختيارية)' +
+      '<input data-approval-note maxlength="2000" placeholder="سبب الاعتماد أو التعديل المطلوب أو الرفض"></label>' +
+      '<div class="approval-actions">' +
+      '<button type="button" class="btn btn-ok btn-small" data-approval-act="approve_once">اعتمد مرة</button>' +
+      '<button type="button" class="btn btn-ghost-light btn-small" data-approval-act="edit">عدّل</button>' +
+      '<button type="button" class="btn btn-bad btn-small" data-approval-act="reject">ارفض</button>' +
+      "</div>" +
+      '<p class="hint">«اعتمد مرة» يغطي النطاق المكتوب في هذه البطاقة ونسخته فقط. أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>' +
+      "</article>";
+  }
+  function renderApprovalInbox() {
+    var pending = state.tasks.filter(function (t) { return t.approvalStatus === "pending"; });
+    var badge = $("taskApprovalBadge");
+    if (badge) {
+      badge.hidden = pending.length === 0;
+      badge.textContent = pending.length;
+    }
+    var count = $("approvalInboxCount");
+    if (count) count.textContent = pending.length
+      ? pending.length + " بطاقة بانتظار قرارك" : "لا بطاقات منتظرة";
+    var note = $("taskMigrationNote");
+    if (note) {
+      var unavailable = auth.mode === "supabase" && state.taskApprovalsAvailable === false;
+      note.hidden = !unavailable;
+      note.textContent = unavailable
+        ? "ترحيل اعتماد المهام غير مطبق بعد على Supabase: الشات والبحث والذاكرة والمهام الداخلية الآمنة تعمل، لكن إنشاء مهمة تنفيذ أو تعديل نطاقها أو تسجيل اعتماد/قفل/مراجعة لن يعمل حتى تطبيق supabase/task-approvals.sql. لن تُنشأ مهمة تنفيذ بلا بوابة."
+        : "";
+    }
+    var list = $("approvalInboxList");
+    if (!list) return;
+    list.innerHTML = pending.length
+      ? pending.map(approvalCardHtml).join("")
+      : '<p class="empty">لا مهمة تنفيذ بانتظار اعتمادك دلوقتي. النقاش والاقتراح داخل المقر يمشي عادي، وأي فولدر أو فعل خارجي هيظهر هنا كبطاقة قبل الاستلام.</p>';
+  }
+  function taskEditFormHtml(task) {
+    function selected(value, current) { return value === current ? " selected" : ""; }
+    return '<details class="task-edit"><summary>عدّل تعريف المهمة ونطاق الاعتماد</summary>' +
+      '<form data-task-scope-form>' +
+      '<label>عنوان المهمة<input name="title" required maxlength="140" value="' + esc(task.title) + '"></label>' +
+      '<label>المطلوب بالتفصيل<textarea name="description" rows="3">' + esc(task.description || "") + "</textarea></label>" +
+      '<label>معايير القبول<textarea name="criteria" rows="2">' + esc(task.criteria || "") + "</textarea></label>" +
+      '<div class="form-row">' +
+      '<label>الغرفة / المشروع<select name="room">' + roomOptions(task.roomId, false) + "</select></label>" +
+      '<label>المنفذ المسند<select name="assignee">' + seatOptions(task.assignee, true) + "</select></label>" +
+      '<label>المراجع المستقل<select name="reviewer">' +
+      '<option value="">— يحدد عند المراجعة، بشرط غير المنفذ —</option>' +
+      seatOptions(task.reviewerSeatId, false) + "</select></label></div>" +
+      '<div class="form-row">' +
+      '<label>نوع المهمة<select name="scopeKind">' +
+      '<option value="internal"' + selected("internal", task.scopeKind) + '>داخلية آمنة داخل المقر</option>' +
+      '<option value="execution"' + selected("execution", task.scopeKind) + '>تنفيذ: فولدر أو ملفات أو فعل خارجي</option>' +
+      "</select></label>" +
+      '<label>الفولدر الدقيق إن وجد<input name="workspacePath" maxlength="500" value="' +
+      esc(task.workspacePath || "") + '"></label>' +
+      '<label>الوصول للفولدر<select name="workspaceAccess">' +
+      '<option value="none"' + selected("none", task.workspaceAccess || "none") + '>لا وصول ملفات</option>' +
+      '<option value="read"' + selected("read", task.workspaceAccess) + '>قراءة فقط</option>' +
+      '<option value="edit"' + selected("edit", task.workspaceAccess) + '>قراءة وتعديل</option>' +
+      "</select></label></div>" +
+      '<label>الملفات / النطاق بالضبط<textarea name="scopeFiles" rows="2" maxlength="2000">' +
+      esc(task.scopeFiles || "") + "</textarea></label>" +
+      '<label>أي إرسال / نشر / دفع / تغيير حساب خارجي<textarea name="externalActions" rows="2" maxlength="2000" placeholder="فارغ يعني: لا فعل خارجي">' +
+      esc(task.externalActions || "") + "</textarea></label>" +
+      '<label>النتيجة المتوقعة<textarea name="expectedResult" rows="2" maxlength="2000">' +
+      esc(task.expectedResult || "") + "</textarea></label>" +
+      '<p class="hint">حفظ التعديل يرفع نسخة النطاق، ويبطل اعتماد وGO السابقين، ويوقف أي استلام جارٍ. مهمة التنفيذ ترجع «مستني اعتمادك» ولا ترث الاعتماد القديم.</p>' +
+      '<button class="btn btn-accent btn-small" type="submit">حفظ النطاق الجديد</button>' +
+      "</form></details>";
+  }
   function renderTasks() {
     var list = state.tasks.filter(function (t) {
       return (state.taskStatusFilter === "الكل" || t.status === state.taskStatusFilter) &&
@@ -1373,19 +1535,26 @@
     }
     $("tasksList").innerHTML = list.map(function (t) {
       var room = roomById(t.roomId);
-      var statusOpts = TASK_STATUSES.map(function (s) {
-        return '<option value="' + esc(s) + '"' + (s === t.status ? " selected" : "") + ">" + esc(s) + "</option>";
-      }).join("");
+      var awaitingApproval = t.approvalStatus === "pending" ||
+        t.approvalStatus === "changes_requested";
+      var statusOpts = TASK_STATUSES.filter(function (s) { return s !== "مرفوضة"; })
+        .map(function (s) {
+          var disabled = (awaitingApproval && s !== "بانتظار الاعتماد") ||
+            t.status === "مرفوضة";
+          return '<option value="' + esc(s) + '"' + (s === t.status ? " selected" : "") +
+            (disabled ? " disabled" : "") + ">" + esc(s) + "</option>";
+        }).join("");
       return '<article class="task" data-task="' + esc(t.id) + '">' +
         '<div class="task-top"><h3>' + esc(t.title) + "</h3>" +
         '<span>' + (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") + statusChip(t.status) + "</span></div>" +
         (t.description ? "<p>" + esc(t.description) + "</p>" : "") +
         (t.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(t.criteria) + "</p>" : "") +
+        taskScopeHtml(t) +
         '<div class="task-controls">' +
         '<label>مسندة إلى<select data-act="assignee">' + seatOptions(t.assignee, true) + "</select></label>" +
         '<label>الحالة<select data-act="status">' + statusOpts + "</select></label>" +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="packet">حزمة مهمة</button>' +
-        "</div></article>";
+        "</div>" + taskEditFormHtml(t) + "</article>";
     }).join("");
   }
 
@@ -1508,6 +1677,11 @@
   function renderSelects() {
     $("addTaskRoom").innerHTML = roomOptions($("addTaskRoom").value || state.roomId, false);
     $("addTaskAssignee").innerHTML = seatOptions($("addTaskAssignee").value, true);
+    if ($("addTaskReviewer")) {
+      $("addTaskReviewer").innerHTML =
+        '<option value="">— يحدد عند المراجعة، بشرط غير المنفذ —</option>' +
+        seatOptions($("addTaskReviewer").value, false);
+    }
     $("taskRoomFilter").innerHTML = roomOptions(state.taskRoomFilter, true);
     $("taskSeatFilter").innerHTML = '<option value="الكل"' +
       (state.taskSeatFilter === "الكل" ? " selected" : "") + ">كل الأعضاء</option>" +
@@ -1531,6 +1705,7 @@
     renderStats();
     renderSeats();
     renderTaskFilters();
+    renderApprovalInbox();
     renderTasks();
     renderMemory();
     renderResponses();
@@ -1544,7 +1719,10 @@
       store.listSeats(), store.listProjects(), store.listMessages(),
       store.listTasks(), store.listResponses(), store.listActivity(),
       store.listDiscussions(), store.listDiscussionReplies(),
-      store.listDeliveries(), store.listRoomMemory()
+      store.listDeliveries(), store.listRoomMemory(),
+      store.getTaskApprovalAvailability
+        ? store.getTaskApprovalAvailability().catch(function () { return false; })
+        : Promise.resolve(true)
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
@@ -1566,6 +1744,7 @@
       state.discussionReplies = parts[7] || [];
       state.deliveries = mergeDeliveryLists(parts[8] || [], state.deliveries);
       state.roomMemory = parts[9] || [];
+      state.taskApprovalsAvailable = parts[10] !== false;
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -2678,6 +2857,7 @@
     if (!btn) return;
     state.taskStatusFilter = btn.getAttribute("data-filter");
     renderTaskFilters();
+    renderApprovalInbox();
     renderTasks();
   });
   $("taskRoomFilter").addEventListener("change", function (e) {
@@ -2697,6 +2877,28 @@
     renderLog();
   });
 
+  function fullTaskScopePatch(task, overrides) {
+    return Object.assign({
+      title: task.title, description: task.description || "",
+      criteria: task.criteria || "", roomId: task.roomId,
+      assignee: task.assignee || "", scopeKind: task.scopeKind || "internal",
+      workspacePath: task.workspacePath || "",
+      workspaceAccess: task.workspaceAccess || "none",
+      scopeFiles: task.scopeFiles || "",
+      externalActions: task.externalActions || "",
+      expectedResult: task.expectedResult || "",
+      reviewerSeatId: task.reviewerSeatId || ""
+    }, overrides || {});
+  }
+  function logTaskActivity(actor, action, details, roomId) {
+    // RPCs الخادمية تسجل النشاط داخل نفس معاملة القرار/النطاق؛
+    // التسجيل من الواجهة هنا للوضع المحلي أو ما قبل الترحيل فقط.
+    if (auth.mode === "supabase" && state.taskApprovalsAvailable) {
+      return Promise.resolve();
+    }
+    return store.logActivity(actor, action, details, roomId);
+  }
+
   $("addTaskForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var fd = new FormData(e.target);
@@ -2704,22 +2906,126 @@
     if (!title) return;
     var roomId = String(fd.get("room") || state.roomId);
     var assignee = String(fd.get("assignee") || "");
+    var reviewer = String(fd.get("reviewer") || "");
+    var scopeKind = String(fd.get("scopeKind") || "internal");
     store.createTask({
       roomId: roomId, title: title,
       description: String(fd.get("description") || "").trim(),
       criteria: String(fd.get("criteria") || "").trim(),
       status: assignee ? "مسندة" : "جديدة",
-      assignee: assignee
-    }).then(function () {
+      assignee: assignee,
+      scopeKind: scopeKind,
+      workspacePath: String(fd.get("workspacePath") || "").trim(),
+      workspaceAccess: String(fd.get("workspaceAccess") || "none"),
+      scopeFiles: String(fd.get("scopeFiles") || "").trim(),
+      externalActions: String(fd.get("externalActions") || "").trim(),
+      expectedResult: String(fd.get("expectedResult") || "").trim(),
+      reviewerSeatId: reviewer
+    }).then(function (created) {
       var seat = seatById(assignee);
       var room = roomById(roomId);
-      return store.logActivity("Ali", "إضافة مهمة",
+      return logTaskActivity("Ali", "إضافة مهمة",
         "أضاف «" + title + "» في غرفة «" + (room ? room.name : roomId) + "»" +
-        (seat ? " وأسندها إلى " + seat.name : " دون إسناد") + ".", roomId);
+        (seat ? " وأسندها إلى " + seat.name : " دون إسناد") +
+        (created && created.approvalStatus === "pending"
+          ? "، وهي بانتظار اعتماد نطاقها قبل أي استلام." : "."),
+        roomId);
     }).then(function () {
       e.target.reset();
+      if ($("addTaskScopeKind")) $("addTaskScopeKind").value = "internal";
       return refresh(false);
-    });
+    }).catch(showAppError);
+  });
+
+  $("approvalInboxList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-approval-act]");
+    if (!btn) return;
+    var card = btn.closest("[data-approval-task]");
+    var task = taskById(card.getAttribute("data-approval-task"));
+    if (!task) return;
+    var act = btn.getAttribute("data-approval-act");
+    if (act === "edit") {
+      state.taskRoomFilter = task.roomId;
+      state.taskStatusFilter = "الكل";
+      state.taskSeatFilter = "الكل";
+      renderSelects();
+      renderTaskFilters();
+      renderTasks();
+      var target = null;
+      document.querySelectorAll("[data-task]").forEach(function (el) {
+        if (el.getAttribute("data-task") === task.id) target = el;
+      });
+      if (target) {
+        var details = target.querySelector(".task-edit");
+        if (details) details.open = true;
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        var titleInput = target.querySelector('[name="title"]');
+        if (titleInput) titleInput.focus();
+      }
+      return;
+    }
+    var noteInput = card.querySelector("[data-approval-note]");
+    var note = noteInput ? noteInput.value.trim() : "";
+    if (act === "changes" && !note) {
+      // «عدّل» من غير ملاحظة يفتح تحرير النطاق نفسه؛ حفظه يرفع
+      // النسخة ويعيد البطاقة. بملاحظة يسجل طلب تعديل صريح أولًا.
+      card.querySelector('[data-approval-act="edit"]').click();
+      return;
+    }
+    btn.disabled = true;
+    store.decideTaskApproval(task.id, act, task.scopeVersion || 1, note)
+      .then(function () {
+        var labels = {
+          approve_once: "اعتمد مرة واحدة",
+          changes: "طلب تعديل",
+          reject: "رفض"
+        };
+        return logTaskActivity("Ali", "قرار اعتماد مهمة",
+          labels[act] + " نطاق «" + task.title + "» نسخة " +
+          (task.scopeVersion || 1) + "." + (note ? " ملاحظة: " + note : ""),
+          task.roomId);
+      })
+      .then(function () { return refresh(false); })
+      .catch(function (err) {
+        btn.disabled = false;
+        showAppError(err);
+        return refresh(false);
+      });
+  });
+
+  $("tasksList").addEventListener("submit", function (e) {
+    var form = e.target.closest("[data-task-scope-form]");
+    if (!form) return;
+    e.preventDefault();
+    var card = form.closest("[data-task]");
+    var task = taskById(card.getAttribute("data-task"));
+    if (!task) return;
+    var fd = new FormData(form);
+    var patch = {
+      title: String(fd.get("title") || "").trim(),
+      description: String(fd.get("description") || "").trim(),
+      criteria: String(fd.get("criteria") || "").trim(),
+      roomId: String(fd.get("room") || task.roomId),
+      assignee: String(fd.get("assignee") || ""),
+      reviewerSeatId: String(fd.get("reviewer") || ""),
+      scopeKind: String(fd.get("scopeKind") || "internal"),
+      workspacePath: String(fd.get("workspacePath") || "").trim(),
+      workspaceAccess: String(fd.get("workspaceAccess") || "none"),
+      scopeFiles: String(fd.get("scopeFiles") || "").trim(),
+      externalActions: String(fd.get("externalActions") || "").trim(),
+      expectedResult: String(fd.get("expectedResult") || "").trim()
+    };
+    if (!patch.title) return;
+    if (!window.confirm(
+      "حفظ تعديل النطاق هيرفع نسخة المهمة ويبطل الاعتماد وGO السابقين ويوقف أي استلام جارٍ. مهمة التنفيذ هترجع مستني اعتمادك. أكمل؟")) {
+      return;
+    }
+    store.updateTask(task.id, patch).then(function (updated) {
+      return logTaskActivity("Ali", "تعديل نطاق مهمة",
+        "عدّل «" + patch.title + "» إلى نسخة نطاق " +
+        (updated && updated.scopeVersion ? updated.scopeVersion : "?") +
+        "؛ الاعتماد السابق لا يسري على النسخة الجديدة.", patch.roomId);
+    }).then(function () { return refresh(false); }).catch(showAppError);
   });
 
   $("tasksList").addEventListener("change", function (e) {
@@ -2731,18 +3037,33 @@
     if (!task || !act) return;
     if (act === "assignee") {
       var seatId = e.target.value;
-      var patch = { assignee: seatId };
-      if (seatId && task.status === "جديدة") patch.status = "مسندة";
-      store.updateTask(id, patch).then(function () {
-        var seat = seatById(seatId);
-        return store.logActivity("Ali", "إسناد مهمة",
-          "«" + task.title + "» " + (seat ? "أُسندت إلى " + seat.name : "أُلغي إسنادها") + ".", task.roomId);
-      }).then(function () { return refresh(false); });
+      if (seatId === (task.assignee || "")) return;
+      if (task.scopeKind === "execution" && !window.confirm(
+        "تغيير المنفذ جزء من بطاقة الاعتماد: هيبطل الاعتماد الحالي ويرفع نسخة النطاق ويوقف الاستلام. أكمل؟")) {
+        e.target.value = task.assignee || "";
+        return;
+      }
+      store.updateTask(id, fullTaskScopePatch(task, { assignee: seatId }))
+        .then(function () {
+          var seat = seatById(seatId);
+          return logTaskActivity("Ali", "إسناد مهمة",
+            "«" + task.title + "» " +
+            (seat ? "أُسندت إلى " + seat.name : "أُلغي إسنادها") +
+            (task.scopeKind === "execution"
+              ? "، ورجعت بانتظار اعتماد نسخة النطاق الجديدة." : "."),
+            task.roomId);
+        }).then(function () { return refresh(false); }).catch(function (err) {
+          showAppError(err);
+          return refresh(false);
+        });
     } else if (act === "status") {
       store.updateTask(id, { status: e.target.value }).then(function () {
-        return store.logActivity("Ali", "تغيير حالة مهمة",
+        return logTaskActivity("Ali", "تغيير حالة مهمة",
           "«" + task.title + "» أصبحت: " + e.target.value + ".", task.roomId);
-      }).then(function () { return refresh(false); });
+      }).then(function () { return refresh(false); }).catch(function (err) {
+        showAppError(err);
+        return refresh(false);
+      });
     }
   });
 
@@ -2766,7 +3087,7 @@
       $("copyHint").textContent = "اختر مهمة وعضوًا أولًا.";
       return;
     }
-    $("packetText").value = buildPacket(roomById(task.roomId), seat, task.title, task.description, task.criteria);
+    $("packetText").value = buildPacket(roomById(task.roomId), seat, task.title, task.description, task.criteria, task);
     $("copyHint").textContent = "الحزمة جاهزة للتسليم إلى " + seat.name + " بطريقته: " + methodLabel(seat) + ".";
   }
   $("buildPacketBtn").addEventListener("click", generatePacket);
@@ -2826,13 +3147,32 @@
           });
         })
         .then(function () {
-          if (task) return store.updateTask(task.id, { status: approved ? "منجزة" : "قيد التنفيذ" });
+          if (!task) return;
+          var execution = task.scopeKind === "execution" || !!task.workspacePath ||
+            (task.workspaceAccess && task.workspaceAccess !== "none") || !!task.externalActions;
+          var canClose = !execution || (task.reviewStatus === "go" &&
+            task.reviewedArtifactRef === task.artifactRef &&
+            task.reviewedArtifactVersion === task.artifactVersion && !!task.artifactRef);
+          var nextStatus = approved
+            ? (canClose ? "منجزة" : "بانتظار الرد")
+            : (execution && task.approvalStatus !== "approved"
+              ? "بانتظار الاعتماد" : "قيد التنفيذ");
+          return store.updateTask(task.id, { status: nextStatus });
         })
         .then(function () {
+          var execution = task && (task.scopeKind === "execution" || !!task.workspacePath ||
+            (task.workspaceAccess && task.workspaceAccess !== "none") || !!task.externalActions);
+          var canClose = !execution || (task.reviewStatus === "go" &&
+            task.reviewedArtifactRef === task.artifactRef &&
+            task.reviewedArtifactVersion === task.artifactVersion && !!task.artifactRef);
           return systemMessage(resp.roomId || state.roomId,
             (approved ? "اعتمد Ali" : "رفض Ali") + " رد " + (seat ? seat.name : resp.seatId) +
             " على «" + (task ? task.title : resp.taskId) + "»." +
-            (approved ? " أي تنفيذ أو نشر خارجي خطوة منفصلة باعتماد صريح." : " عادت المهمة إلى قيد التنفيذ."),
+            (approved
+              ? (canClose
+                ? " أي تنفيذ أو نشر خارجي خارج نطاق البطاقة المعتمد خطوة منفصلة باعتماد جديد."
+                : " اعتماد الرد وحده لا يغلق مهمة التنفيذ؛ لسه محتاجة GO مراجع مستقل على نسخة artifact الحالية.")
+              : " عادت المهمة للمسار المناسب لنطاقها واعتمادها."),
             approved ? "قرار Ali: اعتماد" : "قرار Ali: رفض");
         })
         .then(function () {
@@ -2840,7 +3180,8 @@
             (approved ? "اعتمد" : "رفض") + " رد " + (seat ? seat.name : resp.seatId) +
             " على «" + (task ? task.title : resp.taskId) + "».", resp.roomId);
         })
-        .then(function () { return refresh(false); });
+        .then(function () { return refresh(false); })
+        .catch(function (err) { showAppError(err); return refresh(false); });
     }
   });
 
