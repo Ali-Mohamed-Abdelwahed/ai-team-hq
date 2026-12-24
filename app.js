@@ -9,6 +9,10 @@
   var auth = window.HQAuth || { mode: "local", client: null, configError: "" };
   var enteredUserId = null;
   var appStarted = false;
+  var recoveryMode = false;
+  var recoverySessionReady = false;
+  var pendingLoginSuccess = "";
+  var shownLoginSuccess = "";
   var TASK_STATUSES = window.HQ_TASK_STATUSES;
   var METHODS = window.HQ_METHODS || {};
   var state = {
@@ -84,6 +88,23 @@
         low.indexOf("load failed") !== -1) {
       return "تعذر الاتصال بخادم Supabase. تحقق من الإنترنت ومن رابط المشروع في config.js ثم حاول مرة أخرى.";
     }
+    if (low.indexOf("password should be at least") !== -1 ||
+        low.indexOf("weak password") !== -1 ||
+        low.indexOf("password is too weak") !== -1 ||
+        low.indexOf("password_too_short") !== -1) {
+      return "كلمة السر ضعيفة أو قصيرة على متطلبات Supabase. اختر كلمة سر أطول، 8 حروف على الأقل، وحاول مرة أخرى.";
+    }
+    if (low.indexOf("same password") !== -1 ||
+        low.indexOf("different from the old") !== -1 ||
+        low.indexOf("same_password") !== -1) {
+      return "كلمة السر الجديدة لازم تكون مختلفة عن كلمة السر الحالية. اختر واحدة تانية وحاول مرة أخرى.";
+    }
+    if (low.indexOf("otp_expired") !== -1 || low.indexOf("otp expired") !== -1 ||
+        low.indexOf("token has expired") !== -1 || low.indexOf("jwt expired") !== -1 ||
+        low.indexOf("session missing") !== -1 || low.indexOf("auth session missing") !== -1 ||
+        low.indexOf("refresh token") !== -1 || low.indexOf("invalid token") !== -1) {
+      return "جلسة الاستعادة انتهت أو اللينك غير صالح. اطلب إيميل استعادة جديد من لوحة Supabase وافتح أحدث لينك يوصلك.";
+    }
     if (low.indexOf("signups not allowed") !== -1 || low.indexOf("signup") !== -1) {
       return "إنشاء حسابات جديدة معطّل عمدًا. الدخول بحساب Ali المنشأ يدويًا في Supabase فقط.";
     }
@@ -94,6 +115,129 @@
     var box = $("loginError");
     box.textContent = message || "";
     box.hidden = !message;
+  }
+
+  function showLoginSuccess(message) {
+    var box = $("loginSuccess");
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+
+  // كشف رجوع لينك الاستعادة من إيميل Supabase قبل أي تحميل لبيانات المقر.
+  // الشكل المعتاد: #access_token=...&refresh_token=...&type=recovery
+  // واللينك المنتهي يرجع بـ error_code=otp_expired من غير type أحيانًا.
+  // لا تُقرأ التوكنات ولا تُسجَّل هنا؛ supabase-js وحده يحوّلها لجلسة،
+  // وكل ما نفعله هو إظهار شاشة تعيين كلمة سر جديدة بدل فتح التطبيق.
+  function parseAuthRedirect() {
+    var params = {};
+    function collect(text) {
+      String(text || "").replace(/^[#?]/, "").split("&").forEach(function (pair) {
+        if (!pair) return;
+        var eq = pair.indexOf("=");
+        var key = eq === -1 ? pair : pair.slice(0, eq);
+        var value = eq === -1 ? "" : pair.slice(eq + 1);
+        try {
+          params[decodeURIComponent(key)] = decodeURIComponent(value.replace(/\+/g, " "));
+        } catch (e) {
+          params[key] = value;
+        }
+      });
+    }
+    collect(window.location.search);
+    collect(window.location.hash);
+    var errorText = ((params.error_code || "") + " " + (params.error || "") + " " +
+      (params.error_description || "")).toLowerCase();
+    return {
+      isRecovery: params.type === "recovery",
+      isExpiredError: !!params.error &&
+        (errorText.indexOf("otp_expired") !== -1 ||
+         errorText.indexOf("expired") !== -1 ||
+         errorText.indexOf("invalid") !== -1)
+    };
+  }
+  var authRedirect = parseAuthRedirect();
+  if (auth.mode === "supabase" && (authRedirect.isRecovery || authRedirect.isExpiredError)) {
+    recoveryMode = true;
+  }
+
+  function cleanAuthUrl() {
+    try {
+      window.history.replaceState(null, document.title, window.location.pathname);
+    } catch (e) { /* تنظيف الرابط تحسين أمان، لا يعطّل الاستعادة إن فشل */ }
+  }
+
+  function clearPasswordFields() {
+    ["loginPassword", "recoveryPassword", "recoveryPasswordConfirm",
+     "changePasswordNew", "changePasswordConfirm"].forEach(function (id) {
+      var field = $(id);
+      if (field) {
+        field.value = "";
+        field.type = "password";
+      }
+    });
+    document.querySelectorAll("[data-toggle-password]").forEach(function (btn) {
+      btn.textContent = "إظهار";
+      btn.setAttribute("aria-pressed", "false");
+    });
+  }
+
+  function validateNewPassword(password, confirm) {
+    if (!password) return "اكتب كلمة السر الجديدة.";
+    if (password.length < 8) return "كلمة السر قصيرة: 8 حروف على الأقل.";
+    if (!confirm) return "اكتب تأكيد كلمة السر الجديدة.";
+    if (password !== confirm) return "كلمتا السر مش متطابقتين. اكتبهما زي بعض بالضبط وحاول مرة أخرى.";
+    return "";
+  }
+
+  function showRecoveryError(message) {
+    var box = $("recoveryError");
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+
+  function showRecoveryLoading() {
+    document.documentElement.classList.add("auth-locked");
+    $("loginScreen").hidden = true;
+    $("recoveryScreen").hidden = false;
+    $("recoveryLoading").hidden = false;
+    $("recoveryForm").hidden = true;
+    $("recoveryExpired").hidden = true;
+    $("userEmail").hidden = true;
+    $("changePasswordBtn").hidden = true;
+    $("logoutBtn").hidden = true;
+  }
+
+  function showRecoveryForm() {
+    recoveryMode = true;
+    recoverySessionReady = true;
+    document.documentElement.classList.add("auth-locked");
+    $("loginScreen").hidden = true;
+    $("recoveryScreen").hidden = false;
+    $("recoveryLoading").hidden = true;
+    $("recoveryForm").hidden = false;
+    $("recoveryExpired").hidden = true;
+    $("userEmail").hidden = true;
+    $("changePasswordBtn").hidden = true;
+    $("logoutBtn").hidden = true;
+    showRecoveryError("");
+    clearSensitiveState();
+    $("recoveryPassword").focus();
+  }
+
+  function showRecoveryExpired() {
+    recoveryMode = true;
+    recoverySessionReady = false;
+    document.documentElement.classList.add("auth-locked");
+    $("loginScreen").hidden = true;
+    $("recoveryScreen").hidden = false;
+    $("recoveryLoading").hidden = true;
+    $("recoveryForm").hidden = true;
+    $("recoveryExpired").hidden = false;
+    $("userEmail").hidden = true;
+    $("changePasswordBtn").hidden = true;
+    $("logoutBtn").hidden = true;
+    clearPasswordFields();
+    cleanAuthUrl();
   }
 
   function clearSensitiveState() {
@@ -113,34 +257,50 @@
     if (dlg.open && typeof dlg.close === "function") dlg.close();
     var discDlg = $("discussionDialog");
     if (discDlg && discDlg.open && typeof discDlg.close === "function") discDlg.close();
+    var pwDlg = $("changePasswordDialog");
+    if (pwDlg && pwDlg.open && typeof pwDlg.close === "function") pwDlg.close();
     renderAll(false);
   }
 
-  function showLogin(message) {
+  function showLogin(message, successMessage) {
     enteredUserId = null;
     appStarted = false;
     document.documentElement.classList.add("auth-locked");
     $("loginScreen").hidden = false;
+    $("recoveryScreen").hidden = true;
     $("loginLoading").hidden = true;
     $("loginForm").hidden = false;
-    $("loginPassword").value = "";
+    clearPasswordFields();
     $("userEmail").hidden = true;
+    $("changePasswordBtn").hidden = true;
     $("logoutBtn").hidden = true;
     clearSensitiveState();
     showLoginError(message || "");
+    shownLoginSuccess = successMessage || "";
+    showLoginSuccess(shownLoginSuccess);
   }
 
   function enterApp(user) {
+    // جلسة الاستعادة لا تفتح بيانات المقر: تعيين كلمة سر جديدة أولًا.
+    if (recoveryMode) {
+      if (recoverySessionReady) showRecoveryForm();
+      else showRecoveryLoading();
+      return;
+    }
     document.documentElement.classList.remove("auth-locked");
     $("loginScreen").hidden = true;
+    $("recoveryScreen").hidden = true;
     showLoginError("");
-    $("loginPassword").value = "";
+    shownLoginSuccess = "";
+    showLoginSuccess("");
+    clearPasswordFields();
     var badge = $("modeBadge");
     badge.textContent = "متصل بـ Supabase";
     badge.classList.add("is-supabase");
     badge.hidden = false;
     $("userEmail").textContent = (user && user.email) || "";
     $("userEmail").hidden = !(user && user.email);
+    $("changePasswordBtn").hidden = false;
     $("logoutBtn").hidden = false;
     $("dangerZone").hidden = true;
     $("footerNote").textContent =
@@ -156,11 +316,13 @@
     if (auth.mode === "local") {
       document.documentElement.classList.remove("auth-locked", "supabase-mode");
       $("loginScreen").hidden = true;
+      $("recoveryScreen").hidden = true;
       var badge = $("modeBadge");
       badge.textContent = "وضع محلي تجريبي";
       badge.classList.remove("is-supabase");
       badge.hidden = false;
       $("userEmail").hidden = true;
+      $("changePasswordBtn").hidden = true;
       $("logoutBtn").hidden = true;
       $("dangerZone").hidden = false;
       $("footerNote").textContent =
@@ -171,6 +333,7 @@
     if (auth.mode === "misconfigured" || !auth.client) {
       document.documentElement.classList.add("auth-locked");
       $("loginScreen").hidden = false;
+      $("recoveryScreen").hidden = true;
       $("loginLoading").hidden = true;
       $("loginForm").hidden = true;
       showLoginError(auth.configError ||
@@ -178,28 +341,70 @@
       return;
     }
     // وضع Supabase: التطبيق مقفل ولا تُطلب أي بيانات قبل ثبوت الجلسة.
+    // لينك الاستعادة يسبق كل شيء: شاشة كلمة سر جديدة، لا فتح للتطبيق.
     document.documentElement.classList.add("auth-locked");
-    $("loginScreen").hidden = false;
-    $("loginLoading").hidden = false;
-    $("loginForm").hidden = true;
-    showLoginError("");
     $("dangerZone").hidden = true;
+    if (recoveryMode) {
+      if (authRedirect.isExpiredError) showRecoveryExpired();
+      else showRecoveryLoading();
+    } else {
+      $("loginScreen").hidden = false;
+      $("recoveryScreen").hidden = true;
+      $("loginLoading").hidden = false;
+      $("loginForm").hidden = true;
+      showLoginError("");
+      showLoginSuccess("");
+    }
     auth.client.auth.onAuthStateChange(function (event, session) {
+      if (event === "PASSWORD_RECOVERY") {
+        recoveryMode = true;
+        if (session && session.user) showRecoveryForm();
+        else showRecoveryExpired();
+        return;
+      }
+      if (recoveryMode) {
+        // جلسة الاستعادة (INITIAL_SESSION/SIGNED_IN) لا تفتح المقر.
+        if (session && session.user && !authRedirect.isExpiredError) {
+          showRecoveryForm();
+        }
+        return;
+      }
       if (session && session.user) {
         enterApp(session.user);
       } else if (event === "SIGNED_OUT") {
-        showLogin("تم تسجيل الخروج. سجّل الدخول مرة أخرى لعرض بيانات المقر.");
+        // حدث الخروج قد يصل بعد عرض رسالة نجاح الاستعادة: لا يكتب فوقها.
+        if (!pendingLoginSuccess && shownLoginSuccess &&
+            !$("loginScreen").hidden) {
+          return;
+        }
+        var success = pendingLoginSuccess ||
+          "تم تسجيل الخروج. سجّل الدخول مرة أخرى لعرض بيانات المقر.";
+        pendingLoginSuccess = "";
+        showLogin("", success);
       }
     });
     auth.client.auth.getSession().then(function (res) {
       if (res.error) throw res.error;
-      if (res.data && res.data.session && res.data.session.user) {
-        enterApp(res.data.session.user);
+      var session = res.data && res.data.session;
+      if (recoveryMode) {
+        if (authRedirect.isExpiredError) {
+          showRecoveryExpired();
+        } else if (session && session.user) {
+          showRecoveryForm();
+        } else {
+          // لينك recovery بلا جلسة صالحة: منتهي أو مستخدم من قبل.
+          showRecoveryExpired();
+        }
+        return;
+      }
+      if (session && session.user) {
+        enterApp(session.user);
       } else {
         showLogin("");
       }
     }).catch(function (err) {
-      showLogin(arabicAuthError(err));
+      if (recoveryMode) showRecoveryExpired();
+      else showLogin(arabicAuthError(err));
     });
   }
 
@@ -1712,14 +1917,176 @@
       });
   });
 
+  // إظهار/إخفاء كلمة السر في شاشة الاستعادة ونافذة التغيير.
+  document.querySelectorAll("[data-toggle-password]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var field = $(btn.getAttribute("data-toggle-password"));
+      if (!field) return;
+      var show = field.type === "password";
+      field.type = show ? "text" : "password";
+      btn.textContent = show ? "إخفاء" : "إظهار";
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      field.focus();
+    });
+  });
+
+  $("recoveryForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!auth.client || !recoverySessionReady) {
+      showRecoveryExpired();
+      return;
+    }
+    var password = $("recoveryPassword").value;
+    var confirm = $("recoveryPasswordConfirm").value;
+    var validation = validateNewPassword(password, confirm);
+    if (validation) {
+      showRecoveryError(validation);
+      (password.length < 8 ? $("recoveryPassword") : $("recoveryPasswordConfirm")).focus();
+      return;
+    }
+    var btn = $("recoveryBtn");
+    btn.disabled = true;
+    btn.textContent = "جارٍ حفظ كلمة السر الجديدة…";
+    showRecoveryError("");
+    auth.client.auth.updateUser({ password: password }).then(function (res) {
+      if (res.error) throw res.error;
+      // سلوك مقصود بعد نجاح الاستعادة: تسجيل خروج ورجوع لشاشة الدخول،
+      // حتى يدخل Ali بكلمة السر الجديدة بنفسه ويتأكد أنها شغالة، ولا تبقى
+      // جلسة الاستعادة مفتوحة على بيانات المقر.
+      clearPasswordFields();
+      cleanAuthUrl();
+      recoveryMode = false;
+      recoverySessionReady = false;
+      authRedirect.isRecovery = false;
+      authRedirect.isExpiredError = false;
+      pendingLoginSuccess =
+        "اتعيّنت كلمة سر جديدة للمقر بنجاح. سجّل دخولك بيها دلوقتي للتأكد إنها شغالة، واحفظها في مكان آمن عندك.";
+      return auth.client.auth.signOut().then(function (outRes) {
+        if (outRes.error) throw outRes.error;
+      }).catch(function () {
+        pendingLoginSuccess +=
+          " ملحوظة: تعذّر تسجيل الخروج التلقائي، فلو حدّثت الصفحة ودخلت مباشرة سجّل خروجك يدويًا ثم ادخل بالجديدة.";
+      }).then(function () {
+        var success = pendingLoginSuccess;
+        pendingLoginSuccess = "";
+        showLogin("", success);
+        $("loginEmail").focus();
+      });
+    }).catch(function (err) {
+      var message = arabicAuthError(err);
+      clearPasswordFields();
+      if (message.indexOf("جلسة الاستعادة انتهت") !== -1) {
+        showRecoveryExpired();
+      } else {
+        showRecoveryError(message);
+        $("recoveryPassword").focus();
+      }
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = "حفظ كلمة السر الجديدة";
+    });
+  });
+
+  $("recoveryBackBtn").addEventListener("click", function () {
+    recoveryMode = false;
+    recoverySessionReady = false;
+    authRedirect.isRecovery = false;
+    authRedirect.isExpiredError = false;
+    cleanAuthUrl();
+    clearPasswordFields();
+    if (!auth.client) {
+      showLogin("");
+      return;
+    }
+    // إن كانت فيه جلسة عادية قائمة من قبل اللينك المنتهي، نرجع للمقر؛
+    // غير كده شاشة الدخول. لا بيانات تُطلب قبل ثبوت الجلسة.
+    auth.client.auth.getSession().then(function (res) {
+      var session = res.data && res.data.session;
+      if (!res.error && session && session.user) enterApp(session.user);
+      else showLogin("");
+    }).catch(function () {
+      showLogin("");
+    });
+  });
+
+  function showChangePasswordError(message) {
+    var box = $("changePasswordError");
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+  function showChangePasswordSuccess(message) {
+    var box = $("changePasswordSuccess");
+    box.textContent = message || "";
+    box.hidden = !message;
+  }
+
+  $("changePasswordBtn").addEventListener("click", function () {
+    if (!auth.client) return;
+    clearPasswordFields();
+    showChangePasswordError("");
+    showChangePasswordSuccess("");
+    var dlg = $("changePasswordDialog");
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+    $("changePasswordNew").focus();
+  });
+
+  $("changePasswordCancelBtn").addEventListener("click", function () {
+    clearPasswordFields();
+    showChangePasswordError("");
+    showChangePasswordSuccess("");
+    var dlg = $("changePasswordDialog");
+    if (dlg.open && typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+  });
+
+  $("changePasswordForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!auth.client) {
+      showChangePasswordError("تغيير كلمة السر متاح في وضع Supabase وبعد تسجيل الدخول فقط.");
+      return;
+    }
+    var password = $("changePasswordNew").value;
+    var confirm = $("changePasswordConfirm").value;
+    var validation = validateNewPassword(password, confirm);
+    if (validation) {
+      showChangePasswordSuccess("");
+      showChangePasswordError(validation);
+      (password.length < 8 ? $("changePasswordNew") : $("changePasswordConfirm")).focus();
+      return;
+    }
+    var btn = $("changePasswordSubmitBtn");
+    btn.disabled = true;
+    btn.textContent = "جارٍ الحفظ…";
+    showChangePasswordError("");
+    showChangePasswordSuccess("");
+    auth.client.auth.updateUser({ password: password }).then(function (res) {
+      if (res.error) throw res.error;
+      clearPasswordFields();
+      showChangePasswordSuccess(
+        "اتغيرت كلمة سر المقر بنجاح. جلستك الحالية شغالة زي ما هي، ومن المرة الجاية ادخل بكلمة السر الجديدة واحفظها في مكان آمن عندك.");
+    }).catch(function (err) {
+      clearPasswordFields();
+      showChangePasswordError(arabicAuthError(err));
+      $("changePasswordNew").focus();
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = "حفظ كلمة السر الجديدة";
+    });
+  });
+
   $("logoutBtn").addEventListener("click", function () {
     if (!auth.client) return;
     var btn = $("logoutBtn");
     btn.disabled = true;
+    pendingLoginSuccess = "تم تسجيل الخروج بنجاح.";
     auth.client.auth.signOut().then(function (res) {
       if (res.error) throw res.error;
-      showLogin("تم تسجيل الخروج بنجاح.");
+      var success = pendingLoginSuccess;
+      pendingLoginSuccess = "";
+      showLogin("", success);
     }).catch(function (err) {
+      pendingLoginSuccess = "";
       showAppError(new Error(arabicAuthError(err)));
     }).then(function () {
       btn.disabled = false;

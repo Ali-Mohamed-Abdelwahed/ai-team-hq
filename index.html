@@ -36,6 +36,7 @@
   <div class="top-actions">
     <span class="mode-badge" id="modeBadge" hidden></span>
     <span class="user-email" id="userEmail" dir="ltr" hidden></span>
+    <button class="btn btn-ghost-light" id="changePasswordBtn" type="button" hidden>تغيير كلمة السر</button>
     <button class="btn btn-ghost-light" id="logoutBtn" type="button" hidden>تسجيل الخروج</button>
     <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
     <button class="btn btn-accent" id="addAgentBtn" type="button">+ عضو جديد</button>
@@ -50,6 +51,7 @@
     <p class="login-sub">بيانات الشات والمهام خاصة ومحفوظة في Supabase خلف تسجيل الدخول،
       والحساب الوحيد المسموح هو حساب Ali. لا يمكن إنشاء حسابات جديدة من هذه الصفحة.</p>
     <p class="login-loading" id="loginLoading" role="status">جارٍ التحقق من الجلسة…</p>
+    <p class="login-success" id="loginSuccess" role="status" hidden></p>
     <form id="loginForm" novalidate>
       <label>البريد الإلكتروني
         <input id="loginEmail" name="email" type="email" dir="ltr" autocomplete="username"
@@ -62,8 +64,47 @@
       <p class="login-error" id="loginError" role="alert" hidden></p>
       <button class="btn btn-accent btn-block login-submit" id="loginBtn" type="submit">دخول</button>
     </form>
-    <p class="hint login-hint">نسيت كلمة المرور؟ تُدار من لوحة Supabase فقط،
-      فلا استعادة ذاتية ولا تسجيل جديد من هنا.</p>
+    <p class="hint login-hint">نسيت كلمة السر؟ اطلب «Send password recovery» من لوحة Supabase،
+      ولينك الإيميل هيفتح هنا شاشة تعيين كلمة سر جديدة. لا تسجيل حسابات جديدة من هذه الصفحة.</p>
+  </div>
+</section>
+
+<!-- شاشة استعادة كلمة السر: تظهر فقط عند فتح لينك recovery من إيميل Supabase -->
+<section class="login-screen" id="recoveryScreen" aria-labelledby="recoveryTitle" hidden>
+  <div class="login-card">
+    <span class="brand-mark login-mark" aria-hidden="true"><i></i><i></i></span>
+    <h1 id="recoveryTitle">تعيين كلمة سر جديدة للمقر</h1>
+    <p class="login-sub">وصلت من لينك استعادة Supabase. اكتب كلمة سر جديدة خاصة بالمقر
+      وأكّدها، وبعد الحفظ هنسجّل خروجك وترجع تدخل بيها بنفسك للتأكد إنها شغالة.
+      كلمة السر لا تُحفظ في المتصفح ولا تظهر في أي سجل.</p>
+    <p class="login-loading" id="recoveryLoading" role="status">جارٍ التحقق من لينك الاستعادة…</p>
+    <form id="recoveryForm" novalidate hidden>
+      <label>كلمة السر الجديدة
+        <span class="password-field">
+          <input id="recoveryPassword" name="new-password" type="password" dir="ltr"
+                 autocomplete="new-password" minlength="8" required placeholder="••••••••">
+          <button class="password-toggle" type="button" data-toggle-password="recoveryPassword"
+                  aria-label="إظهار كلمة السر الجديدة" aria-pressed="false">إظهار</button>
+        </span>
+        <span class="hint">8 حروف على الأقل، ويفضل أطول ومختلفة عن كلمات سرك التانية.</span>
+      </label>
+      <label>تأكيد كلمة السر الجديدة
+        <span class="password-field">
+          <input id="recoveryPasswordConfirm" name="confirm-password" type="password" dir="ltr"
+                 autocomplete="new-password" minlength="8" required placeholder="••••••••">
+          <button class="password-toggle" type="button" data-toggle-password="recoveryPasswordConfirm"
+                  aria-label="إظهار تأكيد كلمة السر" aria-pressed="false">إظهار</button>
+        </span>
+      </label>
+      <p class="login-error" id="recoveryError" role="alert" hidden></p>
+      <button class="btn btn-accent btn-block login-submit" id="recoveryBtn" type="submit">حفظ كلمة السر الجديدة</button>
+    </form>
+    <div id="recoveryExpired" hidden>
+      <p class="login-error" id="recoveryExpiredText" role="alert">لينك الاستعادة ده منتهي أو غير صالح.
+        اطلب إيميل استعادة جديد من لوحة Supabase: Authentication ثم Users ثم حسابك ثم
+        Send password recovery، وافتح أحدث لينك يوصلك.</p>
+      <button class="btn btn-accent btn-block login-submit" id="recoveryBackBtn" type="button">رجوع لتسجيل الدخول</button>
+    </div>
   </div>
 </section>
 
@@ -324,6 +365,38 @@
     <div class="dialog-actions">
       <button class="btn btn-ghost-light" type="button" id="discCancelBtn">إلغاء</button>
       <button class="btn btn-accent" type="submit">بدء الجولة ١</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- تغيير كلمة السر للمستخدم المسجل -->
+<dialog id="changePasswordDialog" aria-labelledby="changePasswordTitle">
+  <form id="changePasswordForm" method="dialog" novalidate>
+    <h2 id="changePasswordTitle">تغيير كلمة سر المقر</h2>
+    <p class="hint">انت مسجل دخولك فعلًا، فمش محتاج كلمة السر الحالية هنا.
+      اكتب الجديدة وأكّدها. كلمة السر لا تُحفظ في المتصفح ولا تظهر في سجل النشاط.</p>
+    <label>كلمة السر الجديدة
+      <span class="password-field">
+        <input id="changePasswordNew" name="new-password" type="password" dir="ltr"
+               autocomplete="new-password" minlength="8" required placeholder="••••••••">
+        <button class="password-toggle" type="button" data-toggle-password="changePasswordNew"
+                aria-label="إظهار كلمة السر الجديدة" aria-pressed="false">إظهار</button>
+      </span>
+      <span class="hint">8 حروف على الأقل، ويفضل أطول ومختلفة عن كلمات سرك التانية.</span>
+    </label>
+    <label>تأكيد كلمة السر الجديدة
+      <span class="password-field">
+        <input id="changePasswordConfirm" name="confirm-password" type="password" dir="ltr"
+               autocomplete="new-password" minlength="8" required placeholder="••••••••">
+        <button class="password-toggle" type="button" data-toggle-password="changePasswordConfirm"
+                aria-label="إظهار تأكيد كلمة السر" aria-pressed="false">إظهار</button>
+      </span>
+    </label>
+    <p class="login-error" id="changePasswordError" role="alert" hidden></p>
+    <p class="login-success" id="changePasswordSuccess" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost-light" type="button" id="changePasswordCancelBtn">إغلاق</button>
+      <button class="btn btn-accent" type="submit" id="changePasswordSubmitBtn">حفظ كلمة السر الجديدة</button>
     </div>
   </form>
 </dialog>
