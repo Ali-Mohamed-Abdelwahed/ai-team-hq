@@ -198,7 +198,7 @@ grant select, insert, update, delete
   to authenticated;
 grant usage, select on sequence public.activity_log_id_seq to authenticated;
 
--- ---------- بذرة الأعضاء الستة ----------
+-- ---------- بذرة الأعضاء السبعة ----------
 insert into public.seats
   (id, name, handle, role, department, connection_status, connection_label, method, color, enabled, note, sort_order) values
   ('muse', 'Muse', 'Muse',
@@ -217,15 +217,62 @@ insert into public.seats
    'مراجعة كود ونقد الحلول', 'المراجعة والنقد',
    'browser', 'عبر المتصفح — بانتظار التفعيل', 'browser', '#f97316', true,
    'يراجع ما ينفذه غيره بعين ناقدة قبل اعتماد Ali.', 4),
-  ('instinct', 'Instinct', 'Instinct',
-   'عضو إضافي لمهام بحث وتنفيذ جانبية', 'تنفيذ جانبي',
+  -- يبقى معرّف الحساب الأول القديم "instinct" كما هو حتى لا تنكسر
+  -- روابط الرسائل والمهام والردود إن كانت البذرة السابقة زُرعت فعلًا.
+  ('instinct', 'Instinct ١', 'instinct1',
+   'مهام خارجية وبحث وتنفيذ عبر الإيميل', 'تنفيذ خارجي — حساب ١',
    'browser', 'بريد/متصفح — بانتظار التفعيل', 'email', '#ec4899', true,
-   'تنبيه: صلاحياته واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة ومراجعة.', 5),
+   'حساب Instinct الأول، مستقل تمامًا عن الحساب الثاني. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به.', 5),
+  ('instinct-2', 'Instinct ٢', 'instinct2',
+   'متابعة ومراجعة ومهام موازية', 'متابعة ومراجعة — حساب ٢',
+   'browser', 'بريد/متصفح — بانتظار التفعيل', 'email', '#f472b6', true,
+   'حساب Instinct الثاني، مستقل تمامًا عن الحساب الأول في البريد والردود والصلاحيات. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به.', 6),
   ('antigravity', 'Antigravity', 'Antigravity',
    'ذراع تنفيذ الكود على كمبيوتر Ali', 'تنفيذ الكود',
    'waiting', 'بانتظار جسر ملفات Tailscale', 'files', '#22c55e', true,
-   'يستلم حزمة المهمة ملفًا في فولدر مشترك وينفذ على كود المشروع ويرجع النتيجة.', 6)
+   'يستلم حزمة المهمة ملفًا في فولدر مشترك وينفذ على كود المشروع ويرجع النتيجة.', 7)
 on conflict (id) do nothing;
+
+-- ترقية آمنة إن كانت البذرة القديمة بعضو Instinct واحد قد زُرعت فعلًا:
+-- نحوّل الصف القديم نفسه إلى «Instinct ١» دون حذف أو تغيير معرّفه،
+-- ونحافظ على بريد التواصل وحالة التفعيل وأي تخصيص عدّله Ali؛ لا تُحدَّث
+-- إلا القيم الافتراضية القديمة أو الناقصة. أما «Instinct ٢» فيُضاف أعلاه
+-- بـ on conflict do nothing، فلا تكرار ولا فقدان عند إعادة التشغيل.
+update public.seats
+set
+  name = case when name = 'Instinct' then 'Instinct ١' else name end,
+  handle = case
+    when handle is null or handle = '' or lower(handle) = 'instinct' then 'instinct1'
+    else handle
+  end,
+  role = case
+    when role = 'عضو إضافي لمهام بحث وتنفيذ جانبية'
+      then 'مهام خارجية وبحث وتنفيذ عبر الإيميل'
+    else role
+  end,
+  department = case
+    when department = 'تنفيذ جانبي' then 'تنفيذ خارجي — حساب ١'
+    else department
+  end,
+  connection_label = case
+    when connection_label is null or connection_label = ''
+      then 'بريد/متصفح — بانتظار التفعيل'
+    else connection_label
+  end,
+  method = case when method is null or method = '' then 'email' else method end,
+  color = case when color is null or color = '' then '#ec4899' else color end,
+  note = case
+    when note is null or note = '' or note like 'تنبيه: صلاحياته واسعة%'
+      then 'حساب Instinct الأول، مستقل تمامًا عن الحساب الثاني. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به.'
+    else note
+  end,
+  sort_order = 5
+where id = 'instinct';
+
+-- إفساح ترتيب العرض للحساب الثاني دون المساس بأي بيانات أخرى.
+update public.seats
+set sort_order = 7
+where id = 'antigravity' and sort_order = 6;
 
 -- ---------- بذرة الغرف ----------
 insert into public.projects (id, name, description, goal, rules, status, sort_order) values
