@@ -155,7 +155,7 @@
       </div>
 
       <div class="member-chips" id="memberChips" role="group" aria-label="أعضاء الفريق واختيار من يرد"></div>
-      <p class="chips-hint">دوس على أي عضو لتشغيله أو إيقافه من الرد. شارة «هيرد» تعني أنه مختار لرسالتك الجاية، وحالة التوصيل مكتوبة بصدق تحت اسمه.</p>
+      <p class="chips-hint">دوس على أي عضو لاختياره لرسالتك الجاية أو إلغاء اختياره، والمنشن في النص بيحدد المستلمين فورًا. «هيرد» للموصول فعليًا بس، و«مختار» لغير الموصول بعد، و«مش مختار» للي بره رسالتك دي. حالة التوصيل مكتوبة بصدق تحت اسم كل عضو.</p>
 
 
       <section class="discussions-panel" aria-label="جلسات النقاش والنقد المتبادل">
@@ -187,7 +187,7 @@
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
-        <p class="composer-hint">اكتب @ وستظهر قائمة الأعضاء للاختيار منها. الرسائل المسجلة في المقر تظهر هنا لحظيًا في وضع Supabase، لكن رد كل عضو خارجي ما زال يصل عبر طريقة توصيله بعد تفعيلها: Muse عبر المحادثة، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وحسابا Instinct كلٌّ على حدة عبر المتصفح/البريد بواسطة Muse. رسائل النظام تقول حالة كل رسالة بصدق.</p>
+        <p class="composer-hint">اكتب @ وستظهر قائمة الأعضاء للاختيار منها. الرسائل المسجلة في المقر تظهر هنا لحظيًا في وضع Supabase، لكن رد كل عضو خارجي ما زال يصل عبر طريقة توصيله بعد تفعيلها: Muse عبر جسر المقر بعد تفعيله واختباره، Gemini مباشر بعد ربط مفتاحه المجاني، Antigravity بملفات Tailscale، وChatGPT وClaude وحسابا Instinct كلٌّ على حدة عبر المتصفح/البريد بواسطة Muse. رسائل النظام تقول حالة كل رسالة بصدق.</p>
         <div class="packet-box" id="messagePacketBox" hidden>
           <label>حزمة التسليم الجاهزة
             <textarea id="messagePacketText" rows="10" readonly></textarea>
@@ -444,7 +444,7 @@
       </label>
       <label class="check-label">
         <input type="checkbox" name="enabled" id="agentEnabled" checked>
-        مفعّل للرد (شارة «هيرد»)
+        العضو مفعّل (شارة البطاقة «مفعّل/موقوف» — اختيار رسالة بعينها من الشرائح أو المنشن)
       </label>
     </div>
     <div class="dialog-actions">

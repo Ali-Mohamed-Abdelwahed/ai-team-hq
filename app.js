@@ -21,6 +21,12 @@
   var livePollInFlight = false;
   // حالة قائمة المنشن فوق صندوق الكتابة
   var mentionMenu = { open: false, items: [], active: 0, start: 0, end: 0, query: "" };
+  // اختيار مستلمي الرسالة الجاية حالة محلية في الواجهة وحدها، منفصلة
+  // تمامًا عن seat.enabled في قاعدة البيانات. enabled تعني العضو
+  // مفعّل/موقوف في بطاقته، ولا تعني أنه مختار لهذه الرسالة؛ الخلط
+  // بينهما جعل Muse يظهر «مش هيرد» وهو متصل والمنشن وصله فعلًا.
+  var selectedSeatIds = null;
+  var knownSeatIds = {};
   var TASK_STATUSES = window.HQ_TASK_STATUSES;
   var METHODS = window.HQ_METHODS || {};
   var state = {
@@ -467,25 +473,80 @@
     });
     return { tokens: tokens, all: all, mentioned: mentioned };
   }
+  function ensureSelection() {
+    if (!state.seats.length) {
+      if (selectedSeatIds === null) selectedSeatIds = [];
+      return;
+    }
+    if (selectedSeatIds === null) {
+      // التهيئة مرة واحدة من الأعضاء المفعّلين، وMuse الرئيس داخل
+      // دائمًا في البداية حتى لو enabled=false عنده، لأن طريقه
+      // موصول؛ وAli يقدر يلغي اختياره محليًا بعدها من الشيباية.
+      selectedSeatIds = state.seats
+        .filter(function (s) { return s.enabled || s.id === "muse"; })
+        .map(function (s) { return s.id; });
+      state.seats.forEach(function (s) { knownSeatIds[s.id] = true; });
+      return;
+    }
+    var present = {};
+    state.seats.forEach(function (s) { present[s.id] = true; });
+    selectedSeatIds = selectedSeatIds.filter(function (id) { return present[id]; });
+    // عضو جديد ظهر بعد التهيئة: يدخل الاختيار إن كان مفعّلًا، دون
+    // إعادة إدخال من ألغى Ali اختياره بيده من قبل.
+    state.seats.forEach(function (s) {
+      if (!knownSeatIds[s.id]) {
+        knownSeatIds[s.id] = true;
+        if ((s.enabled || s.id === "muse") && selectedSeatIds.indexOf(s.id) === -1) {
+          selectedSeatIds.push(s.id);
+        }
+      }
+    });
+  }
   function computeRecipients(text) {
+    ensureSelection();
     var parsed = parseMentions(text);
-    var enabled = state.seats.filter(function (s) { return s.enabled; });
     var recipients;
-    if (parsed.all) recipients = enabled;
-    else if (parsed.mentioned.length) recipients = parsed.mentioned;
-    else recipients = enabled;
-    return { recipients: recipients, parsed: parsed };
+    var source;
+    if (parsed.all) {
+      recipients = state.seats.slice();
+      source = "all";
+    } else if (parsed.mentioned.length) {
+      recipients = parsed.mentioned;
+      source = "mention";
+    } else {
+      recipients = state.seats.filter(function (s) {
+        return selectedSeatIds.indexOf(s.id) !== -1;
+      });
+      source = "selection";
+    }
+    return { recipients: recipients, parsed: parsed, source: source };
+  }
+  function chipLabel(seat, isEffective) {
+    if (!isEffective) return "مش مختار";
+    // «هيرد» وعد، فلا تُقال إلا لمن طريقه موصول فعليًا. المختار
+    // غير الموصول يبقى «مختار» وحالة توصيله مكتوبة تحت اسمه.
+    return seat.connection === "connected" ? "هيرد" : "مختار";
   }
   function renderRecipientsPreview() {
     var text = $("composerText").value;
     var info = computeRecipients(text);
+    // الشيبايات تعكس المستلمين الفعليين لنص الرسالة الحالي، فكتابة
+    // @Muse تفعّله فورًا حتى لو اختيار الشرائح المحلي مستبعده.
+    renderChips(info);
     var names = info.recipients.map(function (s) { return s.name; });
-    var how = info.parsed.all ? " (بمنشن @all)"
-      : info.parsed.mentioned.length ? " (بالمنشن)"
-      : " (المفعّلين من الشرائح فوق)";
+    var how = info.source === "all" ? " (بمنشن @all — كل الأعضاء)"
+      : info.source === "mention" ? " (بالمنشن)"
+      : " (اختيارك من الشرائح فوق)";
+    var hasUnconnected = info.recipients.some(function (s) {
+      return s.connection !== "connected";
+    });
     $("recipientsPreview").innerHTML = names.length
-      ? "رسالتك هتوصل لـ: <b>" + esc(names.join("، ")) + "</b>" + esc(how)
-      : "مفيش حد مختار يرد دلوقتي. فعّل عضوًا من الشرائح فوق أو اعمل منشن @اسم العضو.";
+      ? "رسالتك هتوصل لـ: <b>" + esc(names.join("، ")) + "</b>" + esc(how) +
+        (hasUnconnected
+          ? " — تنبيه: غير الموصولين لن يصلهم تنبيه بعد."
+          : "")
+      : "مفيش حد مختار لرسالتك الجاية. اختار عضوًا من الشرائح فوق أو اعمل منشن @اسم العضو.";
+    return info;
   }
 
   // ---------- قائمة المنشن المنسدلة ----------
@@ -499,7 +560,7 @@
     var q = normalizeMention(query);
     var options = [{
       kind: "all", handle: "all", name: "الكل", initialText: "@",
-      color: "#7c3aed", status: "كل المفعّلين من الشرائح",
+      color: "#7c3aed", status: "كل الأعضاء",
       keys: ["all", "الكل", "الجميع", "everyone"].map(normalizeMention)
     }].concat(state.seats.map(function (seat) {
       return {
@@ -660,15 +721,28 @@
     if (seat.connection === "browser") return "dot dot-browser";
     return "dot";
   }
-  function renderChips() {
+  function renderChips(info) {
+    if (!info) {
+      var composer = $("composerText");
+      info = computeRecipients(composer ? composer.value : "");
+    }
+    var effective = {};
+    info.recipients.forEach(function (s) { effective[s.id] = true; });
+    ensureSelection();
     $("memberChips").innerHTML = state.seats.map(function (s) {
-      return '<button type="button" class="member-chip' + (s.enabled ? "" : " is-off") +
-        '" data-chip="' + esc(s.id) + '" title="دوس لتشغيل ' + esc(s.name) + ' أو إيقافه من الرد"' +
-        ' aria-pressed="' + (s.enabled ? "true" : "false") + '">' +
+      var isEffective = !!effective[s.id];
+      var locallySelected = selectedSeatIds.indexOf(s.id) !== -1;
+      var title = info.source === "selection"
+        ? "دوس لاختيار " + s.name + " لرسالتك الجاية أو إلغاء اختياره"
+        : "المنشن بيحدد مستلمي الرسالة دي؛ الدوس هنا بيغيّر اختيارك الافتراضي من الشرائح" +
+          " (" + s.name + " " + (locallySelected ? "مختار افتراضيًا" : "مش مختار افتراضيًا") + ")";
+      return '<button type="button" class="member-chip' + (isEffective ? "" : " is-off") +
+        '" data-chip="' + esc(s.id) + '" title="' + esc(title) + '"' +
+        ' aria-pressed="' + (isEffective ? "true" : "false") + '">' +
         '<span class="avatar" style="background:' + esc(s.color) + '" aria-hidden="true">' + esc(initial(s.name)) + "</span>" +
         "<span><span class=\"chip-name\">" + esc(s.name) + "</span>" +
         '<span class="chip-status"><span class="' + dotClass(s) + '"></span>' + esc(s.connectionLabel) + "</span></span>" +
-        '<span class="will-reply">' + (s.enabled ? "هيرد" : "مش هيرد") + "</span>" +
+        '<span class="will-reply">' + chipLabel(s, isEffective) + "</span>" +
         "</button>";
     }).join("");
   }
@@ -678,7 +752,8 @@
     return mine.length ? mine[0] : null;
   }
   function renderSeats() {
-    var enabledCount = state.seats.filter(function (s) { return s.enabled; }).length;
+    var composer = $("composerText");
+    var info = computeRecipients(composer ? composer.value : "");
     $("seatsGrid").innerHTML = state.seats.map(function (s) {
       var chipClass = s.connection === "connected" ? "chip chip-ok"
         : s.connection === "browser" ? "chip chip-browser" : "chip chip-wait";
@@ -691,7 +766,7 @@
         esc(s.department || methodLabel(s)) + "</p></div>" +
         '<div class="seat-head-actions">' +
         '<span class="will-reply" style="' + (s.enabled ? "background:" + esc(s.color) + ";color:#fff" : "background:var(--panel-2);color:var(--muted)") + '">' +
-        (s.enabled ? "هيرد" : "مش هيرد") + "</span>" +
+        (s.enabled ? "مفعّل" : "موقوف") + "</span>" +
         '<button type="button" class="btn btn-ghost-light btn-small" data-edit-agent="' + esc(s.id) + '">عدّل</button>' +
         "</div></div>" +
         '<p class="role">' + esc(s.role) + "</p>" +
@@ -706,8 +781,14 @@
     }).join("");
     var head = document.querySelector("#tab-team .section-head p");
     if (head) {
-      head.textContent = "اكتب مرة واحدة وكل عضو في الفريق يرد عليك من تخصصه. اختار مين يشارك في الرد: " +
-        enabledCount + " من " + state.seats.length + " هيردوا على رسالتك الجاية.";
+      var how = info.source === "all" ? "بمنشن @all"
+        : info.source === "mention" ? "بالمنشن في رسالتك الحالية"
+        : "باختيارك من الشرائح";
+      head.textContent = "اكتب مرة واحدة وكل عضو في الفريق يرد عليك من تخصصه. " +
+        "المختارين لرسالتك الجاية دلوقتي " + info.recipients.length +
+        " من " + state.seats.length + " (" + how + "). " +
+        "«هيرد» للموصول فعليًا بس؛ المختار غير الموصول لن يصله تنبيه بعد. " +
+        "شارة البطاقة «مفعّل/موقوف» حالة العضو نفسه، لا اختيار الرسالة.";
     }
   }
 
@@ -1135,7 +1216,7 @@
   // تتحدث لحظيًا من صفوف message_deliveries على الخادم.
   function routingNotices(recipients) {
     if (!recipients.length) {
-      return ["رسالتك اتسجلت في الغرفة من غير مستلمين، لأن مفيش عضو مفعّل ولا منشن. فعّل عضوًا أو اعمل منشن لو عايز رد."];
+      return ["رسالتك اتسجلت في الغرفة من غير مستلمين، لأن مفيش عضو مختار ولا منشن. اختار عضوًا من الشرائح أو اعمل منشن لو عايز رد."];
     }
     var connected = recipients.filter(function (s) { return s.connection === "connected"; });
     var waiting = recipients.filter(function (s) { return s.connection !== "connected"; });
@@ -1581,19 +1662,22 @@
     if (!chip) return;
     var seat = seatById(chip.getAttribute("data-chip"));
     if (!seat) return;
-    store.updateSeat(seat.id, { enabled: !seat.enabled }).then(function () {
-      return refresh(false);
-    });
+    // اختيار الرسالة الجاية محلي فقط: لا كتابة في قاعدة البيانات
+    // ولا لمس لحالة تفعيل العضو فيها. المنشن في النص الحالي يفضل
+    // هو الحاكم لمستلمي هذه الرسالة، والدوس يغيّر الاختيار الافتراضي.
+    ensureSelection();
+    var at = selectedSeatIds.indexOf(seat.id);
+    if (at === -1) selectedSeatIds.push(seat.id);
+    else selectedSeatIds.splice(at, 1);
+    renderRecipientsPreview();
+    renderSeats();
   });
 
   $("allReplyBtn").addEventListener("click", function () {
-    var chain = Promise.resolve();
-    state.seats.forEach(function (s) {
-      if (!s.enabled) {
-        chain = chain.then(function () { return store.updateSeat(s.id, { enabled: true }); });
-      }
-    });
-    chain.then(function () { return refresh(false); });
+    ensureSelection();
+    selectedSeatIds = state.seats.map(function (s) { return s.id; });
+    renderRecipientsPreview();
+    renderSeats();
   });
 
   $("composerText").addEventListener("input", function () {
