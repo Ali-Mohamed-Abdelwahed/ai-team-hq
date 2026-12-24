@@ -2109,7 +2109,7 @@
   $("stopAgentsBtn").addEventListener("click", function () {
     store.stopAgentSessions(state.roomId).then(function (count) {
       $("recipientsPreview").textContent = count
-        ? "وقفت محادثة الأعضاء الجارية، وهييجي ملخص واحد بعد آخر رد."
+        ? "وقفت محادثة الأعضاء الجارية، وهتخلص من غير ملخص تلقائي. التقرير من زرار طلب التقرير وقت ما تحب."
         : "مفيش محادثة أعضاء شغالة في الغرفة دي دلوقتي.";
     }).catch(function (err) {
       $("recipientsPreview").textContent = "تعذر الإيقاف: " + String((err && err.message) || err);
@@ -2130,6 +2130,8 @@
       e.preventDefault(); $("sidebarToggleBtn").click();
     } else if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
       e.preventDefault(); $("composerText").focus();
+    } else if (e.altKey && (e.key === "t" || e.key === "T")) {
+      e.preventDefault(); $("reportBtn").click();
     } else if (e.altKey && /^[1-9]$/.test(e.key)) {
       var btns = document.querySelectorAll("#roomsList [data-room]");
       var target = btns[Number(e.key) - 1];
