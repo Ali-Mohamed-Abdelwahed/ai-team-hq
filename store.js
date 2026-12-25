@@ -423,6 +423,9 @@
         ? (task ? task.claimVersion : null) : extra.claimVersion,
       artifactRef: extra.artifactRef || (task ? task.artifactRef : "") || "",
       artifactVersion: extra.artifactVersion || (task ? task.artifactVersion : "") || "",
+      artifactDigest: extra.artifactDigest || (task ? task.artifactDigest : "") || "",
+      packageId: extra.packageId || "",
+      packageDigest: extra.packageDigest || "",
       summary: extra.summary || "",
       occurredAt: new Date().toISOString()
     };
@@ -566,7 +569,10 @@
             taskWorkflow.requiresApproval(next) &&
             !(taskWorkflow.approvalGateSatisfied(next) && next.reviewStatus === "go" &&
               next.reviewedArtifactRef === next.artifactRef &&
-              next.reviewedArtifactVersion === next.artifactVersion && next.artifactRef)) {
+              next.reviewedArtifactVersion === next.artifactVersion &&
+              next.artifactDigest &&
+              next.reviewedArtifactDigest === next.artifactDigest &&
+              next.reviewedPackageId && next.artifactRef)) {
           return Promise.reject(taskWorkflow.workflowError(
             "independent_review_go_required",
             "مهمة التنفيذ لا تُغلق قبل اعتماد Ali وGO مراجع مستقل على نسخة النتيجة الحالية."));
@@ -729,9 +735,12 @@
           sourceProposalId: proposal.id,
           claimedBySeatId: "", claimVersion: 0, claimedAt: null,
           claimExpiresAt: null, artifactRef: "", artifactVersion: "",
+          artifactDigest: "", reviewPackageId: "", reviewPackageDigest: "",
           artifactSubmittedBySeatId: "", artifactSubmittedAt: null,
           resultSummary: "", reviewStatus: "not_started",
           reviewedArtifactRef: "", reviewedArtifactVersion: "",
+          reviewedArtifactDigest: "", reviewedPackageId: "",
+          reviewedPackageDigest: "",
           reviewedBySeatId: "", reviewNote: "", reviewedAt: null,
           createdAt: now, updatedAt: now
         };
@@ -782,6 +791,7 @@
           claimVersion: claimVersion,
           artifactRef: artifact && artifact.artifactRef,
           artifactVersion: artifact && artifact.artifactVersion,
+          artifactDigest: artifact && artifact.artifactDigest,
           summary: "تسليم نتيجة مهمة نجح في الوضع المحلي."
         });
       } catch (err) {
@@ -790,6 +800,9 @@
             claimVersion: claimVersion,
             artifactRef: artifact && artifact.artifactRef,
             artifactVersion: artifact && artifact.artifactVersion,
+            artifactDigest: artifact && artifact.artifactDigest,
+            packageId: artifact && artifact.packageId,
+            packageDigest: artifact && artifact.packageDigest,
             summary: "تسليم نتيجة مهمة رُفض في الوضع المحلي."
           });
         saveLocal(db);
@@ -798,17 +811,100 @@
       saveLocal(db);
       return Promise.resolve(db.tasks[index]);
     },
+    // تسجيل حزمة مراجعة محليًا (وضع تجريبي فقط؛ على Supabase
+    // التسجيل عبر الجسر وRPC service_role وحده). البصمة محسوبة
+    // من المولّد على النص القانوني؛ هنا تُربط بحدث أدلة لا يُعدل.
+    registerReviewPackage: function (id, generatingSeatId, packageDigest) {
+      var db = loadLocal();
+      var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
+      if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
+      var task = taskWorkflow.defaultsForTask(db.tasks[index]);
+      try {
+        if (!task.artifactRef || !taskWorkflow.validArtifactDigest(task.artifactDigest)) {
+          throw taskWorkflow.workflowError("artifact_digest_required",
+            "لا حزمة مراجعة قبل تسليم artifact ببصمة محتوى.");
+        }
+        if (!taskWorkflow.validArtifactDigest(packageDigest)) {
+          throw taskWorkflow.workflowError("review_package_digest_mismatch",
+            "بصمة الحزمة لازم تكون sha256:<64 hex> على نصها القانوني.");
+        }
+        if (generatingSeatId && generatingSeatId === task.artifactSubmittedBySeatId) {
+          throw taskWorkflow.workflowError("review_package_generator_is_executor",
+            "منفذ النتيجة لا يولّد حزمة مراجعتها بنفسه.");
+        }
+      } catch (err) {
+        appendLocalTaskEvidence(db, task, generatingSeatId,
+          "review_package_generated", "rejected", err.code || "rejected", {
+            packageDigest: packageDigest || "",
+            summary: "توليد حزمة مراجعة رُفض في الوضع المحلي."
+          });
+        saveLocal(db);
+        return Promise.reject(err);
+      }
+      var packageId = (window.crypto && window.crypto.randomUUID)
+        ? window.crypto.randomUUID()
+        : "00000000-0000-4000-8000-" +
+          String(Date.now()).slice(-12).padStart(12, "0");
+      task.reviewPackageId = packageId;
+      task.reviewPackageDigest = packageDigest;
+      db.tasks[index] = task;
+      var event = appendLocalTaskEvidence(db, task, generatingSeatId,
+        "review_package_generated", "success", "", {
+          packageId: packageId,
+          packageDigest: packageDigest,
+          summary: "سُجلت حزمة مراجعة ببصمة قانونية على artifact الحالي."
+        });
+      saveLocal(db);
+      return Promise.resolve({
+        packageId: packageId,
+        packageDigest: packageDigest,
+        artifactDigest: task.artifactDigest,
+        generatingSeatId: generatingSeatId,
+        generatedAt: event.occurredAt,
+        evidenceEventId: event.id
+      });
+    },
     reviewTask: function (id, reviewerSeatId, decision, artifact, note) {
       var db = loadLocal();
       var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
       if (index === -1 || !taskWorkflow) return Promise.reject(new Error("المهمة غير موجودة."));
       try {
+        // حزمة غير مسجلة في سجل الأدلة المحلي لا تُقبل، حتى لو
+        // شكل معرّفها وبصمتها سليم؛ المعدلة بصمتها لا تطابق الحدث.
+        var currentTask = taskWorkflow.defaultsForTask(db.tasks[index]);
+        if (taskWorkflow.validArtifactDigest(currentTask.artifactDigest) &&
+            artifact && artifact.packageId) {
+          var registered = (db.taskEvidence || []).some(function (event) {
+            return event.action === "review_package_generated" &&
+              event.outcome === "success" &&
+              event.taskId === id &&
+              event.packageId === artifact.packageId &&
+              event.packageDigest === artifact.packageDigest &&
+              event.artifactDigest === currentTask.artifactDigest &&
+              event.scopeVersion === currentTask.scopeVersion;
+          });
+          if (!registered) {
+            var anyPackage = (db.taskEvidence || []).some(function (event) {
+              return event.action === "review_package_generated" &&
+                event.packageId === artifact.packageId;
+            });
+            throw taskWorkflow.workflowError(
+              anyPackage ? "review_package_digest_mismatch"
+                : "review_package_not_registered",
+              anyPackage
+                ? "بصمة الحزمة لا تطابق الحزمة المسجلة؛ الحزمة معدلة بعد التوليد أو على artifact آخر."
+                : "حزمة المراجعة غير مسجلة بحدث review_package_generated.");
+          }
+        }
         db.tasks[index] = taskWorkflow.reviewArtifact(
           db.tasks[index], reviewerSeatId, decision, artifact, note, new Date());
         appendLocalTaskEvidence(db, db.tasks[index], reviewerSeatId, "review", "success", "", {
           decision: decision,
           artifactRef: artifact && artifact.artifactRef,
           artifactVersion: artifact && artifact.artifactVersion,
+          artifactDigest: artifact && artifact.artifactDigest,
+          packageId: artifact && artifact.packageId,
+          packageDigest: artifact && artifact.packageDigest,
           summary: "مراجعة مهمة نجحت في الوضع المحلي."
         });
       } catch (err) {
@@ -817,6 +913,9 @@
             decision: decision,
             artifactRef: artifact && artifact.artifactRef,
             artifactVersion: artifact && artifact.artifactVersion,
+            artifactDigest: artifact && artifact.artifactDigest,
+            packageId: artifact && artifact.packageId,
+            packageDigest: artifact && artifact.packageDigest,
             summary: "مراجعة مهمة رُفضت في الوضع المحلي."
           });
         saveLocal(db);
@@ -1082,15 +1181,31 @@
         claimExpiresAt: r.claim_expires_at || null,
         artifactRef: r.artifact_ref || "",
         artifactVersion: r.artifact_version || "",
+        artifactDigest: r.artifact_digest || "",
+        reviewPackageId: r.review_package_id || "",
+        reviewPackageDigest: r.review_package_digest || "",
         artifactSubmittedBySeatId: r.artifact_submitted_by_seat_id || "",
         artifactSubmittedAt: r.artifact_submitted_at || null,
         resultSummary: r.result_summary || "",
         reviewStatus: r.review_status || "not_started",
         reviewedArtifactRef: r.reviewed_artifact_ref || "",
         reviewedArtifactVersion: r.reviewed_artifact_version || "",
+        reviewedArtifactDigest: r.reviewed_artifact_digest || "",
+        reviewedPackageId: r.reviewed_package_id || "",
+        reviewedPackageDigest: r.reviewed_package_digest || "",
         reviewedBySeatId: r.reviewed_by_seat_id || "",
         reviewNote: r.review_note || "",
         reviewedAt: r.reviewed_at || null,
+        createdBySeatId: r.created_by_seat_id || "",
+        distributedBySeatId: r.distributed_by_seat_id || "",
+        distributionKind: r.distribution_kind || "ali",
+        dueAt: r.due_at || null,
+        suggestedLeaseSeconds: r.suggested_lease_seconds || null,
+        stopConditions: r.stop_conditions || "",
+        evidenceRequired: r.evidence_required || "",
+        cancelledAt: r.cancelled_at || null,
+        cancellationReason: r.cancellation_reason || "",
+        sourceProposalId: r.source_proposal_id || "",
         approvalMigrationApplied: Object.prototype.hasOwnProperty.call(r, "scope_kind")
       };
       return taskWorkflow ? taskWorkflow.defaultsForTask(task) : task;
@@ -1157,6 +1272,9 @@
         claimVersion: r.claim_version == null ? null : r.claim_version,
         artifactRef: r.artifact_ref || "",
         artifactVersion: r.artifact_version || "",
+        artifactDigest: r.artifact_digest || "",
+        packageId: r.package_id || "",
+        packageDigest: r.package_digest || "",
         summary: r.summary || "",
         occurredAt: r.occurred_at || ""
       };

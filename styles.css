@@ -711,6 +711,33 @@ main{padding-top:8px;padding-bottom:8px}
 .task-scope-grid dd{margin:1px 0 0;color:var(--ink-soft);overflow-wrap:anywhere;white-space:pre-wrap}
 .task-edit{margin-top:14px;border-top:1px dashed var(--line);padding-top:10px}
 .task-edit summary{cursor:pointer;font-weight:700;color:#c4b5fd}
+/* عرض مختصر افتراضيًا: سطر حالة صغير، والتفاصيل مطوية */
+.compact-card{min-width:0;overflow-wrap:anywhere}
+.compact-line{
+  display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;
+  margin:8px 0 4px;color:var(--ink-soft);font-size:.92rem;line-height:1.7;
+  min-width:0;
+}
+.compact-item{min-width:0;overflow-wrap:anywhere}
+.compact-scope{color:var(--muted)}
+.compact-sep{color:var(--muted);opacity:.65}
+.digest-short{
+  direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,Consolas,monospace;
+  font-size:.88em;background:rgba(167,139,250,.14);border-radius:6px;
+  padding:1px 6px;white-space:nowrap;
+}
+.review-go{color:#b7f0c2;font-weight:800}
+.review-no-go{color:#ffd7d5;font-weight:800}
+.compact-details{margin:6px 0 2px;border-top:1px dashed var(--line);padding-top:4px}
+.compact-details>summary{
+  cursor:pointer;font-weight:700;color:#c4b5fd;min-height:44px;
+  display:flex;align-items:center;padding:4px 2px;overflow-wrap:anywhere;
+}
+.compact-details>summary:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}
+@media (max-width:640px){
+  .compact-line{font-size:.9rem;gap:2px 6px}
+  .compact-details>summary{min-height:44px}
+}
 .task-edit form{margin-top:8px}
 @media (max-width:640px){
   .approval-inbox,.approval-card{padding:14px}
@@ -1300,3 +1327,68 @@ main{padding-top:8px;padding-bottom:8px}
   .discussion-cancel-btn{order:-1;min-height:42px}
   .discussion-cancel-error{text-align:end}
 }
+
+/* شريط أعضاء واحد قابل للسحب بطلب Ali: نفس حجم الشيب الحالي
+   (سطح المكتب 190×46، الهاتف 154×46) من غير التفاف لسطر ثانٍ
+   ومن غير تصغير الشيبس لتدخل كلها. ارتفاع الحاوية سطر واحد
+   46px + حشو علوي/سفلي يحجز مكان scrollbar رفيع 6px. */
+.member-chips{
+  display:flex;flex-wrap:nowrap;align-items:flex-start;
+  height:62px;min-height:62px;max-height:62px;
+  overflow-x:auto;overflow-y:hidden;
+  padding:6px 10px 10px;gap:6px;flex:none;
+  scroll-snap-type:x proximity;scroll-padding-inline:10px;
+  overscroll-behavior-x:contain;
+  touch-action:pan-x;-webkit-overflow-scrolling:touch;
+  cursor:grab;scrollbar-width:thin;
+  scrollbar-color:transparent transparent;
+}
+.member-chips.is-dragging{cursor:grabbing;scroll-snap-type:none}
+.member-chips.is-dragging .member-chip{pointer-events:none}
+.member-chips.fade-left{
+  -webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);
+  mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);
+}
+.member-chips.fade-right{
+  -webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%);
+  mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%);
+}
+.member-chips.fade-left.fade-right{
+  -webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);
+  mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);
+}
+.member-chips::-webkit-scrollbar{height:6px}
+.member-chips::-webkit-scrollbar-track{background:transparent}
+.member-chips::-webkit-scrollbar-thumb{background:transparent;border-radius:999px}
+.member-chips:hover,.member-chips:focus-within{
+  scrollbar-color:rgba(167,139,250,.55) transparent;
+}
+.member-chips:hover::-webkit-scrollbar-thumb,
+.member-chips:focus-within::-webkit-scrollbar-thumb{
+  background:rgba(167,139,250,.55);
+}
+.member-chip{
+  flex:0 0 190px;width:190px;height:46px;min-height:46px;
+  scroll-snap-align:start;
+}
+.member-chip:focus-visible{outline:2px solid var(--mauve);outline-offset:2px}
+@media (max-width:860px){
+  .member-chips{
+    padding:7px 10px 9px;gap:7px;
+    scrollbar-color:rgba(167,139,250,.72) rgba(255,255,255,.06);
+  }
+  .member-chips::-webkit-scrollbar-track{
+    background:rgba(255,255,255,.06);border-radius:999px;
+  }
+  .member-chips::-webkit-scrollbar-thumb{background:rgba(167,139,250,.72)}
+  .member-chip{flex:0 0 154px;width:154px}
+}
+
+/* المناصب والصلاحيات: قسم مختصر في درج الفريق */
+.roles-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin:0 0 16px;box-shadow:var(--shadow)}
+.roles-card h3{margin:0;font-size:1rem}
+.roles-card ul{margin:8px 0 0;padding-inline-start:18px}
+.roles-card li{color:var(--ink-soft);font-size:.93rem;line-height:1.55;overflow-wrap:anywhere}
+.roles-card li+li{margin-top:4px}
+.roles-card b{color:var(--ink)}
+@media (max-width:860px){.roles-card{padding:12px 14px}}

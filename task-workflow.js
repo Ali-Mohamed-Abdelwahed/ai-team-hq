@@ -17,6 +17,21 @@
   var WORKSPACE_ACCESSES = ["none", "read", "edit"];
   var APPROVAL_STATUSES = ["not_required", "pending", "approved", "changes_requested", "rejected"];
   var REVIEW_STATUSES = ["not_started", "pending", "go", "no_go"];
+  // بصمة محتوى artifact: sha256:<64 hex> لمحتوى فعلي أو manifest
+  // قانوني. artifact_version وحده ليبل نسخة، لا يثبت أن المحتوى
+  // تحت الاسم نفسه لم يتغير؛ البصمة هي ما يردده المراجع حرفيًا.
+  var ARTIFACT_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+  var PACKAGE_ID_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function validArtifactDigest(value) {
+    return ARTIFACT_DIGEST_RE.test(text(value, 80));
+  }
+  function shortDigest(value) {
+    var digest = text(value, 80);
+    if (!validArtifactDigest(digest)) return digest ? digest.slice(0, 12) + "…" : "";
+    return digest.slice(7, 19) + "…";
+  }
 
   function text(value, max) {
     var out = String(value == null ? "" : value).trim();
@@ -106,6 +121,10 @@
       claimExpiresAt: task.claimExpiresAt || task.claim_expires_at || null,
       artifactRef: text(task.artifactRef || task.artifact_ref, 1000),
       artifactVersion: text(task.artifactVersion || task.artifact_version, 500),
+      artifactDigest: text(task.artifactDigest || task.artifact_digest, 80),
+      reviewPackageId: text(task.reviewPackageId || task.review_package_id, 120),
+      reviewPackageDigest: text(
+        task.reviewPackageDigest || task.review_package_digest, 80),
       artifactSubmittedBySeatId: text(
         task.artifactSubmittedBySeatId || task.artifact_submitted_by_seat_id, 120),
       artifactSubmittedAt: task.artifactSubmittedAt || task.artifact_submitted_at || null,
@@ -115,6 +134,12 @@
       reviewedArtifactRef: text(task.reviewedArtifactRef || task.reviewed_artifact_ref, 1000),
       reviewedArtifactVersion: text(
         task.reviewedArtifactVersion || task.reviewed_artifact_version, 500),
+      reviewedArtifactDigest: text(
+        task.reviewedArtifactDigest || task.reviewed_artifact_digest, 80),
+      reviewedPackageId: text(
+        task.reviewedPackageId || task.reviewed_package_id, 120),
+      reviewedPackageDigest: text(
+        task.reviewedPackageDigest || task.reviewed_package_digest, 80),
       reviewedBySeatId: text(task.reviewedBySeatId || task.reviewed_by_seat_id, 120),
       reviewNote: text(task.reviewNote || task.review_note, 2000),
       reviewedAt: task.reviewedAt || task.reviewed_at || null,
@@ -146,12 +171,18 @@
     prepared.claimExpiresAt = null;
     prepared.artifactRef = "";
     prepared.artifactVersion = "";
+    prepared.artifactDigest = "";
+    prepared.reviewPackageId = "";
+    prepared.reviewPackageDigest = "";
     prepared.artifactSubmittedBySeatId = "";
     prepared.artifactSubmittedAt = null;
     prepared.resultSummary = "";
     prepared.reviewStatus = "not_started";
     prepared.reviewedArtifactRef = "";
     prepared.reviewedArtifactVersion = "";
+    prepared.reviewedArtifactDigest = "";
+    prepared.reviewedPackageId = "";
+    prepared.reviewedPackageDigest = "";
     prepared.reviewedBySeatId = "";
     prepared.reviewNote = "";
     prepared.reviewedAt = null;
@@ -226,6 +257,12 @@
     next.reviewStatus = next.artifactRef && next.artifactVersion ? "pending" : "not_started";
     next.reviewedArtifactRef = "";
     next.reviewedArtifactVersion = "";
+    next.reviewedArtifactDigest = "";
+    next.reviewedPackageId = "";
+    next.reviewedPackageDigest = "";
+    // حزمة المراجعة المسجلة على نسخة النطاق السابقة لا تسري هنا.
+    next.reviewPackageId = "";
+    next.reviewPackageDigest = "";
     next.reviewedBySeatId = "";
     next.reviewNote = "";
     next.reviewedAt = null;
@@ -277,10 +314,24 @@
     artifact = artifact || {};
     var artifactRef = text(artifact.artifactRef || artifact.artifact_ref, 1000);
     var artifactVersion = text(artifact.artifactVersion || artifact.artifact_version, 500);
+    var artifactDigest = text(
+      artifact.artifactDigest || artifact.artifact_digest, 80);
+    // توافق محدود معلن: Antigravity يسلّم بصمة manifest أصلًا في
+    // artifact_version بصيغة sha256:<64hex>؛ تُعتمد هي نفسها بصمة
+    // المحتوى إن غاب حقل البصمة، ولا يُقبل ليبل نسخة وحده من غيرها.
+    if (!artifactDigest && validArtifactDigest(artifactVersion)) {
+      artifactDigest = artifactVersion;
+    }
     if (!artifactRef || !artifactVersion) {
       throw workflowError(
         "artifact_version_required",
-        "تسليم النتيجة يحتاج مرجع artifact ونسخة أو بصمة دقيقة، لا وصفًا عامًا."
+        "تسليم النتيجة يحتاج مرجع artifact ونسخة دقيقة، لا وصفًا عامًا."
+      );
+    }
+    if (!validArtifactDigest(artifactDigest)) {
+      throw workflowError(
+        "artifact_digest_required",
+        "تسليم النتيجة يحتاج بصمة محتوى artifact_digest بصيغة sha256:<64 hex> لمحتوى فعلي أو manifest قانوني؛ ليبل النسخة وحده لا يثبت المحتوى."
       );
     }
     if (!approvalGateSatisfied(next)) {
@@ -294,6 +345,10 @@
     }
     next.artifactRef = artifactRef;
     next.artifactVersion = artifactVersion;
+    next.artifactDigest = artifactDigest;
+    // أي تسليم جديد يبطل حزمة المراجعة المسجلة على التسليم السابق.
+    next.reviewPackageId = "";
+    next.reviewPackageDigest = "";
     next.artifactSubmittedBySeatId = seatId;
     next.artifactSubmittedAt = at.toISOString();
     next.resultSummary = text(artifact.resultSummary || artifact.result_summary, 4000);
@@ -301,6 +356,9 @@
     next.reviewStatus = "pending";
     next.reviewedArtifactRef = "";
     next.reviewedArtifactVersion = "";
+    next.reviewedArtifactDigest = "";
+    next.reviewedPackageId = "";
+    next.reviewedPackageDigest = "";
     next.reviewedBySeatId = "";
     next.reviewNote = "";
     next.reviewedAt = null;
@@ -316,6 +374,11 @@
     artifact = artifact || {};
     var artifactRef = text(artifact.artifactRef || artifact.artifact_ref, 1000);
     var artifactVersion = text(artifact.artifactVersion || artifact.artifact_version, 500);
+    var artifactDigest = text(
+      artifact.artifactDigest || artifact.artifact_digest, 80);
+    var packageId = text(artifact.packageId || artifact.package_id, 120);
+    var packageDigest = text(
+      artifact.packageDigest || artifact.package_digest, 80);
     if (["go", "no_go"].indexOf(decision) === -1) {
       throw workflowError("invalid_review_decision", "قرار المراجعة لازم يكون GO أو NO-GO.");
     }
@@ -326,6 +389,37 @@
       throw workflowError(
         "review_artifact_version_mismatch",
         "المراجعة لا تطابق مرجع ونسخة النتيجة الحالية بالضبط؛ GO على نسخة قديمة لا يسري."
+      );
+    }
+    // نسخة قديمة مسلمة قبل البصمة لا تُغلق بمراجعة جديدة: مسار
+    // التوافق الوحيد المعلن إعادة تسليم نفس المرجع/النسخة مع
+    // بصمة المحتوى، ثم حزمة مسجلة، ثم مراجعة تردد البصمة.
+    if (!validArtifactDigest(next.artifactDigest)) {
+      throw workflowError(
+        "artifact_digest_required",
+        "النتيجة الحالية مسلمة بلا بصمة محتوى (قبل ترحيل البصمة)؛ أعد تسليم نفس المرجع والنسخة مع artifact_digest قبل أي GO/NO-GO جديد."
+      );
+    }
+    if (artifactDigest !== next.artifactDigest) {
+      throw workflowError(
+        "artifact_digest_mismatch",
+        "بصمة المحتوى التي رددها المراجع لا تطابق بصمة artifact المسلمة بالضبط؛ الحكم على محتوى مختلف تحت اسم النسخة نفسه مرفوض."
+      );
+    }
+    if (!PACKAGE_ID_RE.test(packageId) || !validArtifactDigest(packageDigest)) {
+      throw workflowError(
+        "review_package_not_registered",
+        "المراجعة تحتاج حزمة مسجلة: package_id وبصمة حزمة من حدث review_package_generated؛ حزمة غير مسجلة أو معدلة بعد التوليد لا تُقبل."
+      );
+    }
+    // محليًا لا سجل خادمي هنا؛ إن عرفت المهمة آخر حزمة مسجلة
+    // فلا تُقبل حزمة أخرى. التحقق الكامل من حدث التسجيل في SQL.
+    if (next.reviewPackageId &&
+        (packageId !== next.reviewPackageId ||
+         packageDigest !== next.reviewPackageDigest)) {
+      throw workflowError(
+        "review_package_digest_mismatch",
+        "معرّف أو بصمة حزمة المراجعة لا يطابقان آخر حزمة مسجلة على هذه المهمة."
       );
     }
     if (!reviewerSeatId || reviewerSeatId === next.artifactSubmittedBySeatId ||
@@ -342,6 +436,9 @@
     next.reviewStatus = decision;
     next.reviewedArtifactRef = artifactRef;
     next.reviewedArtifactVersion = artifactVersion;
+    next.reviewedArtifactDigest = artifactDigest;
+    next.reviewedPackageId = packageId;
+    next.reviewedPackageDigest = packageDigest;
     next.reviewedBySeatId = reviewerSeatId;
     next.reviewNote = text(note, 2000);
     next.reviewedAt = at.toISOString();
@@ -372,6 +469,8 @@
     claimTask: claimTask,
     submitArtifact: submitArtifact,
     reviewArtifact: reviewArtifact,
+    validArtifactDigest: validArtifactDigest,
+    shortDigest: shortDigest,
     workflowError: workflowError
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -750,6 +750,27 @@
     if (seat.connection === "browser") return "dot dot-browser";
     return "dot";
   }
+
+  function updateMemberChipsFade(box) {
+    box = box || $("memberChips");
+    if (!box) return;
+    var max = Math.max(0, box.scrollWidth - box.clientWidth);
+    var pos = Math.abs(box.scrollLeft);
+    box.classList.toggle("fade-left", max > 1 && pos < max - 1);
+    box.classList.toggle("fade-right", max > 1 && pos > 14);
+  }
+  function scrollMemberChipIntoView(chip, smooth) {
+    var box = $("memberChips");
+    if (!box || !chip) return;
+    var boxRect = box.getBoundingClientRect();
+    var chipRect = chip.getBoundingClientRect();
+    var pad = 10;
+    var delta = 0;
+    if (chipRect.left < boxRect.left + pad) delta = chipRect.left - boxRect.left - pad;
+    else if (chipRect.right > boxRect.right - pad) delta = chipRect.right - boxRect.right + pad;
+    if (delta) box.scrollBy({ left: delta, behavior: smooth ? "smooth" : "auto" });
+    window.requestAnimationFrame(function () { updateMemberChipsFade(box); });
+  }
   function renderChips(info) {
     if (!info) {
       var composer = $("composerText");
@@ -758,7 +779,11 @@
     var effective = {};
     info.recipients.forEach(function (s) { effective[s.id] = true; });
     ensureSelection();
-    $("memberChips").innerHTML = state.seats.map(function (s) {
+    var chipsBox = $("memberChips");
+    var previousScrollLeft = chipsBox.scrollLeft;
+    var activeChip = document.activeElement && chipsBox.contains(document.activeElement)
+      ? document.activeElement.getAttribute("data-chip") : null;
+    chipsBox.innerHTML = state.seats.map(function (s) {
       var isEffective = !!effective[s.id];
       var locallySelected = selectedSeatIds.indexOf(s.id) !== -1;
       var title = info.source === "selection"
@@ -775,6 +800,15 @@
         ' <span class="will-reply">' + chipLabel(s, isEffective) + "</span></span></span>" +
         "</button>";
     }).join("");
+    chipsBox.scrollLeft = previousScrollLeft;
+    updateMemberChipsFade(chipsBox);
+    if (activeChip) {
+      var restored = chipsBox.querySelector('[data-chip="' + activeChip + '"]');
+      if (restored) {
+        restored.focus({ preventScroll: true });
+        scrollMemberChipIntoView(restored, false);
+      }
+    }
   }
 
   function lastTaskFor(seatId) {
@@ -1501,6 +1535,61 @@
     };
     return map[task && task.reviewStatus] || "لم تبدأ";
   }
+  // عرض مختصر افتراضيًا بطلب Ali: سطر صغير بالحالة والمنفذ
+  // والمراجع والنسخة وأول ١٢ حرفًا من البصمة وGO/NO-GO، وكل
+  // التفاصيل والأدلة الخام والبصمة الكاملة داخل «التفاصيل» مطوية.
+  function compactSeatName(seatId) {
+    var seat = seatById(seatId);
+    return seat ? seat.name : (seatId || "غير محدد");
+  }
+  function shortDigest(value) {
+    var digest = String(value || "");
+    if (/^sha256:[0-9a-f]{64}$/.test(digest)) return digest.slice(7, 19) + "…";
+    return digest ? digest.slice(0, 12) + "…" : "بلا بصمة";
+  }
+  function digestChip(value, label) {
+    return '<span class="compact-item">' + esc(label || "بصمة") +
+      ' <code class="digest-short" dir="ltr" title="' + esc(value || "") + '">' +
+      esc(shortDigest(value)) + "</code></span>";
+  }
+  function compactLineHtml(items) {
+    return '<p class="compact-line">' + items.filter(Boolean).join(
+      '<span class="compact-sep" aria-hidden="true">·</span>') + "</p>";
+  }
+  function compactDetailsHtml(innerHtml, label) {
+    return '<details class="compact-details"><summary>' +
+      esc(label || "التفاصيل") + "</summary>" + innerHtml + "</details>";
+  }
+  function reviewDecisionChip(task) {
+    if (task.reviewStatus === "go") {
+      return '<span class="compact-item review-go">GO ✓</span>';
+    }
+    if (task.reviewStatus === "no_go") {
+      return '<span class="compact-item review-no-go">NO-GO ✕</span>';
+    }
+    if (task.reviewStatus === "pending") {
+      return '<span class="compact-item">بانتظار مراجعة</span>';
+    }
+    return "";
+  }
+  function taskCompactLineHtml(task) {
+    return compactLineHtml([
+      '<span class="compact-item">المنفذ: ' +
+        esc(compactSeatName(task.artifactSubmittedBySeatId || task.claimedBySeatId || task.assignee)) + "</span>",
+      '<span class="compact-item">المراجع: ' + esc(compactSeatName(task.reviewerSeatId)) + "</span>",
+      task.artifactVersion
+        ? '<span class="compact-item">نسخة <code dir="ltr">' +
+          esc(task.artifactVersion) + "</code></span>" : "",
+      task.artifactRef ? digestChip(task.artifactDigest, "بصمة المحتوى") : "",
+      task.reviewPackageId
+        ? '<span class="compact-item">حزمة مسجلة <code class="digest-short" dir="ltr" title="' +
+          esc(task.reviewPackageDigest || "") + '">' +
+          esc(shortDigest(task.reviewPackageDigest)) + "</code></span>"
+        : (task.artifactRef
+          ? '<span class="compact-item">حزمة غير مسجلة بعد</span>' : ""),
+      reviewDecisionChip(task)
+    ]);
+  }
   function taskScopeHtml(task) {
     var claim = task.claimedBySeatId
       ? seatName(task.claimedBySeatId) + " · نسخة قفل " + (task.claimVersion || 0) +
@@ -1508,11 +1597,24 @@
         (Date.parse(task.claimExpiresAt || "") > Date.now() ? " (سارٍ)" : " (منتهٍ، يمكن استلام جديد)")
       : "غير مستلمة بقفل الآن";
     var artifact = task.artifactRef
-      ? task.artifactRef + " · نسخة/بصمة " + (task.artifactVersion || "غير مذكورة") +
+      ? task.artifactRef + " · نسخة " + (task.artifactVersion || "غير مذكورة") +
+        " · بصمة محتوى كاملة " + (task.artifactDigest ||
+          "غير مسلمة — نسخة قديمة بلا بصمة؛ إعادة التسليم بالبصمة قبل أي مراجعة جديدة") +
         " · سلّمها " + seatName(task.artifactSubmittedBySeatId) +
         (task.artifactSubmittedAt ? " في " + fmtDate(task.artifactSubmittedAt) : "")
       : "لا نتيجة مسلمة بعد";
+    var distributor = task.distributedBySeatId
+      ? seatName(task.distributedBySeatId) +
+        (task.distributedBySeatId === "muse" ? " الرئيس" : "") +
+        (task.distributionKind === "president_internal"
+          ? " · توزيع داخلي مباشر"
+          : task.distributionKind === "proposal"
+            ? " · اقتراح اعتمده Ali وحُوّل لبطاقة" : "")
+      : "Ali";
     var rows = [
+      ["أنشأها / وزّعها", distributor +
+        (task.createdBySeatId && task.createdBySeatId !== task.distributedBySeatId
+          ? " · المنشئ " + seatName(task.createdBySeatId) : "")],
       ["نوع المهمة", task.scopeKind === "execution"
         ? "تنفيذ يحتاج اعتماد Ali مرة واحدة" : "داخلية آمنة: نقاش/بحث/اقتراح داخل المقر"],
       ["نسخة النطاق", String(task.scopeVersion || 1)],
@@ -1529,10 +1631,28 @@
       ["النتيجة المسلمة", artifact],
       ["ملخص النتيجة", task.resultSummary || "لا ملخص بعد"],
       ["المراجع المستقل", seatName(task.reviewerSeatId)],
+      ["الموعد المقترح", task.dueAt ? fmtDate(task.dueAt) : "غير محدد"],
+      ["lease مقترح", task.suggestedLeaseSeconds
+        ? task.suggestedLeaseSeconds + " ثانية عند الاستلام" : "غير محدد"],
+      ["شروط الإيقاف", task.stopConditions || "غير مذكورة"],
+      ["الأدلة المطلوبة", task.evidenceRequired || "غير مذكورة"],
+      ["الإلغاء", task.cancelledAt
+        ? "ملغاة في " + fmtDate(task.cancelledAt) +
+          (task.cancellationReason ? " · " + task.cancellationReason : "")
+        : "غير ملغاة"],
+      ["حزمة المراجعة المسجلة", task.reviewPackageId
+        ? task.reviewPackageId + " · بصمة حزمة كاملة " +
+          (task.reviewPackageDigest || "غير مذكورة")
+        : "لا حزمة مسجلة بعد؛ المراجعة عبر الجسر مرفوضة حتى توليدها وتسجيلها"],
       ["حالة المراجعة", reviewStatusLabel(task) +
         (task.reviewedBySeatId ? " · راجعها " + seatName(task.reviewedBySeatId) : "") +
         (task.reviewedArtifactVersion
           ? " · نسخة مراجعة " + task.reviewedArtifactVersion : "") +
+        (task.reviewedArtifactDigest
+          ? " · بصمة محتوى مرددة كاملة " + task.reviewedArtifactDigest : "") +
+        (task.reviewedPackageId
+          ? " · حزمة الحكم " + task.reviewedPackageId +
+            " بصمتها " + (task.reviewedPackageDigest || "") : "") +
         (task.reviewNote ? " · ملاحظة: " + task.reviewNote : "")]
     ];
     return '<dl class="task-scope-grid">' + rows.map(function (row) {
@@ -1572,8 +1692,12 @@
         esc(event.outcome === "rejected" ? "رفض" : event.outcome === "success" ? "نجاح" : event.outcome || "") +
         '</span><span>' + esc(line) + '</span></li>';
     }).join("");
-    return '<details class="task-evidence" open>' +
-      '<summary>سجل الأدلة الخام (' + events.length + ' حدث) — تواقيت القاهرة وUTC</summary>' +
+    var latest = events.length ? events[events.length - 1] : null;
+    return '<details class="task-evidence">' +
+      '<summary>الأدلة الخام (' + events.length + ' حدث)' +
+      (latest ? ' · آخرها ' + esc(latest.action || "") + " " +
+        esc(latest.outcome === "rejected" ? "رفض" : "نجاح") : "") +
+      ' — التفاصيل والتواقيت داخل</summary>' +
       (events.length
         ? '<ol class="task-evidence-list">' + items + '</ol>'
         : '<p class="hint">لا أحداث أدلة مسجلة لهذه المهمة بعد. غياب الحدث ليس دليل نجاح أو رفض.</p>') +
@@ -1611,7 +1735,7 @@
       if (task.reviewerSeatId && $("packetSeat")) $("packetSeat").value = task.reviewerSeatId;
       if (textEl) textEl.value = packet;
       if (hint) hint.textContent =
-        "اتولد طلب مراجعة بالأدلة الخام للمراجع المحدد. راجعه قبل الإرسال؛ الوقائع منفصلة عن ملخص المنفذ.";
+        "اتولد نص حزمة الأدلة الخام (غير مسجلة بعد). قبل إرسالها للمراجع يسجلها Muse عبر الجسر بحدث review_package_generated ويرجع package_id وبصمة الحزمة؛ المراجعة بلا تسجيل أو بنص معدل بعد التوليد مرفوضة. الوقائع منفصلة عن ملخص المنفذ.";
     } catch (err) {
       if (textEl) textEl.value = String((err && err.message) || err || "تعذر توليد حزمة الأدلة.");
       if (hint) hint.textContent = "لم تُولَّد حزمة خام.";
@@ -1620,15 +1744,28 @@
 
   function approvalCardHtml(task) {
     var room = roomById(task.roomId);
-    return '<article class="approval-card" data-approval-task="' + esc(task.id) + '">' +
+    var scopeEssence = (task.workspacePath
+      ? workspaceAccessLabel(task.workspaceAccess) + " · " + task.workspacePath
+      : "لا فولدر") + " · " + (task.externalActions
+        ? "فعل خارجي: " + task.externalActions
+        : "لا فعل خارجي");
+    return '<article class="approval-card compact-card" data-approval-task="' + esc(task.id) + '">' +
       '<div class="task-top"><h4>' + esc(task.title) + "</h4><span>" +
       (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") +
       '<span class="status-chip status-approval">نسخة نطاق ' + esc(task.scopeVersion || 1) +
       "</span></span></div>" +
-      (task.description ? "<p>" + esc(task.description) + "</p>" : "") +
-      (task.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(task.criteria) + "</p>" : "") +
-      taskScopeHtml(task) +
-      taskEvidenceHtml(task) +
+      compactLineHtml([
+        '<span class="compact-item">' + esc(approvalStatusLabel(task)) + "</span>",
+        '<span class="compact-item">المنفذ: ' + esc(compactSeatName(task.assignee)) + "</span>",
+        '<span class="compact-item">المراجع: ' + esc(compactSeatName(task.reviewerSeatId)) + "</span>",
+        '<span class="compact-item compact-scope">' + esc(scopeEssence) + "</span>"
+      ]) +
+      compactDetailsHtml(
+        (task.description ? "<p>" + esc(task.description) + "</p>" : "") +
+        (task.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(task.criteria) + "</p>" : "") +
+        taskScopeHtml(task) +
+        taskEvidenceHtml(task),
+        "التفاصيل: النطاق الكامل والأدلة") +
       '<label>ملاحظة قرارك (اختيارية)' +
       '<input data-approval-note maxlength="2000" placeholder="سبب الاعتماد أو التعديل المطلوب أو الرفض"></label>' +
       '<div class="approval-actions">' +
@@ -1636,7 +1773,7 @@
       '<button type="button" class="btn btn-ghost-light btn-small" data-approval-act="edit">عدّل</button>' +
       '<button type="button" class="btn btn-bad btn-small" data-approval-act="reject">ارفض</button>' +
       "</div>" +
-      '<p class="hint">«اعتمد مرة» يغطي النطاق المكتوب في هذه البطاقة ونسخته فقط. أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>' +
+      '<p class="hint">«اعتمد مرة» يغطي النطاق المكتوب في التفاصيل ونسخته فقط. أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>' +
       "</article>";
   }
   function renderApprovalInbox() {
@@ -1852,25 +1989,39 @@
       : mode === "president"
         ? '<p class="hint">إشراف فقط: قرار التمرير/التعديل/الرفض يتم من كرسي الرئيس أو النائب عبر الجسر، لا من حساب Ali.</p>'
         : "";
-    return '<article class="proposal-card" data-proposal="' + esc(proposal.id) + '">' +
+    return '<article class="proposal-card compact-card" data-proposal="' + esc(proposal.id) + '">' +
       '<div class="task-top"><h4>' + esc(proposal.title) + '</h4><span>' +
       (room ? '<span class="room-tag">' + esc(room.name) + '</span> ' : '') +
       '<span class="status-chip status-proposal">' +
       esc(proposalStatusLabel(proposal.status)) + ' · نسخة ' +
       esc(proposal.proposalVersion || 1) + '</span></span></div>' +
-      '<p><b>الهدف:</b> ' + esc(proposal.goal) + '</p>' +
-      '<p><b>لماذا الآن:</b> ' + esc(proposal.whyNow) + '</p>' +
-      '<p>' + esc(proposal.description) + '</p>' +
-      '<p class="criteria"><b>معايير القبول القابلة للقياس:</b> ' +
-      esc(proposal.acceptanceCriteria) + '</p>' +
-      '<dl class="task-scope-grid proposal-scope-grid">' + rows.map(function (row) {
-        return '<div><dt>' + esc(row[0]) + '</dt><dd>' + esc(row[1]) + '</dd></div>';
-      }).join("") + '</dl>' +
-      '<details class="proposal-automated" open><summary>التحقق الآلي — صيغ وتعـارضات فقط، لا حكم جودة</summary>' +
-      (automated
-        ? '<ol class="proposal-checklist">' + automated + '</ol>'
-        : '<p class="hint">نتيجة التحقق الآلي غير مقروءة؛ لا يُدّعى نجاحها.</p>') +
-      '</details>' + presidentHtml + aliHtml + proposalEvidenceHtml(proposal) +
+      compactLineHtml([
+        '<span class="compact-item">' + esc(compactSeatName(proposal.proposerSeatId)) +
+          ' ← المنفذ: ' + esc(compactSeatName(proposal.executorSeatId)) + '</span>',
+        '<span class="compact-item">المراجع: ' + esc(compactSeatName(proposal.reviewerSeatId)) + '</span>',
+        '<span class="compact-item">البوابة: ' + esc(compactSeatName(proposal.gateReviewerSeatId)) + '</span>',
+        digestChip(proposal.contentHash, "بصمة المحتوى"),
+        '<span class="compact-item compact-scope">' +
+          esc(proposal.scopeKind === "execution"
+            ? "تنفيذ" + (proposal.workspacePath ? " · " + proposal.workspacePath : "") +
+              (proposal.externalActionMode === "declared" ? " · فعل خارجي مصرح" : " · لا فعل خارجي")
+            : "داخلي آمن · لا فعل خارجي") + '</span>'
+      ]) +
+      compactDetailsHtml(
+        '<p><b>الهدف:</b> ' + esc(proposal.goal) + '</p>' +
+        '<p><b>لماذا الآن:</b> ' + esc(proposal.whyNow) + '</p>' +
+        '<p>' + esc(proposal.description) + '</p>' +
+        '<p class="criteria"><b>معايير القبول القابلة للقياس:</b> ' +
+        esc(proposal.acceptanceCriteria) + '</p>' +
+        '<dl class="task-scope-grid proposal-scope-grid">' + rows.map(function (row) {
+          return '<div><dt>' + esc(row[0]) + '</dt><dd>' + esc(row[1]) + '</dd></div>';
+        }).join("") + '</dl>' +
+        '<details class="proposal-automated"><summary>التحقق الآلي — صيغ وتعارضات فقط، لا حكم جودة</summary>' +
+        (automated
+          ? '<ol class="proposal-checklist">' + automated + '</ol>'
+          : '<p class="hint">نتيجة التحقق الآلي غير مقروءة؛ لا يُدّعى نجاحها.</p>') +
+        '</details>' + presidentHtml + aliHtml + proposalEvidenceHtml(proposal),
+        "التفاصيل: الهدف والنطاق والبوابة والأدلة") +
       actions + '</article>';
   }
   function renderProposalInboxes() {
@@ -1973,19 +2124,23 @@
           return '<option value="' + esc(s) + '"' + (s === t.status ? " selected" : "") +
             (disabled ? " disabled" : "") + ">" + esc(s) + "</option>";
         }).join("");
-      return '<article class="task" data-task="' + esc(t.id) + '">' +
+      return '<article class="task compact-card" data-task="' + esc(t.id) + '">' +
         '<div class="task-top"><h3>' + esc(t.title) + "</h3>" +
         '<span>' + (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") + statusChip(t.status) + "</span></div>" +
-        (t.description ? "<p>" + esc(t.description) + "</p>" : "") +
-        (t.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(t.criteria) + "</p>" : "") +
-        taskScopeHtml(t) +
-        taskEvidenceHtml(t) +
+        taskCompactLineHtml(t) +
+        compactDetailsHtml(
+          (t.description ? "<p>" + esc(t.description) + "</p>" : "") +
+          (t.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(t.criteria) + "</p>" : "") +
+          taskScopeHtml(t) +
+          taskEvidenceHtml(t) +
+          taskEditFormHtml(t),
+          "التفاصيل: النطاق والبصمة الكاملة والأدلة") +
         '<div class="task-controls">' +
         '<label>مسندة إلى<select data-act="assignee">' + seatOptions(t.assignee, true) + "</select></label>" +
         '<label>الحالة<select data-act="status">' + statusOpts + "</select></label>" +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="packet">حزمة مهمة</button>' +
-        '<button type="button" class="btn btn-ghost-light btn-small" data-act="evidence-packet">طلب مراجعة بالأدلة الخام</button>' +
-        "</div>" + taskEditFormHtml(t) + "</article>";
+        '<button type="button" class="btn btn-ghost-light btn-small" data-act="evidence-packet">حزمة مراجعة بالأدلة</button>' +
+        "</div></article>";
     }).join("");
   }
 
@@ -2467,6 +2622,78 @@
       return refresh(true);
     });
   });
+
+
+  // شريط الأعضاء: سحب بالماوس/اللمس الأصلي، عجلة أفقية، وأسهم
+  // كيبورد، من غير أن يتحول السحب إلى نقرة اختيار بالغلط.
+  (function setupMemberChipsScroll() {
+    var box = $("memberChips");
+    if (!box) return;
+    var drag = null;
+    var suppressClickUntil = 0;
+    box.addEventListener("scroll", function () { updateMemberChipsFade(box); }, { passive: true });
+    window.addEventListener("resize", function () { updateMemberChipsFade(box); });
+    box.addEventListener("focusin", function (e) {
+      var chip = e.target.closest("[data-chip]");
+      if (chip) scrollMemberChipIntoView(chip, true);
+    });
+    box.addEventListener("wheel", function (e) {
+      if (box.scrollWidth <= box.clientWidth) return;
+      var delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      var rtl = getComputedStyle(box).direction === "rtl";
+      box.scrollLeft += rtl ? -delta : delta;
+    }, { passive: false });
+    box.addEventListener("pointerdown", function (e) {
+      if (e.pointerType !== "mouse" || e.button !== 0) return;
+      drag = { id: e.pointerId, startX: e.clientX, startScroll: box.scrollLeft, moved: false };
+    });
+    box.addEventListener("pointermove", function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.startX;
+      if (!drag.moved && Math.abs(dx) <= 4) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        box.classList.add("is-dragging");
+        try { box.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      e.preventDefault();
+      box.scrollLeft = drag.startScroll - dx;
+    });
+    function endDrag(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (drag.moved) suppressClickUntil = Date.now() + 250;
+      drag = null;
+      box.classList.remove("is-dragging");
+      updateMemberChipsFade(box);
+    }
+    box.addEventListener("pointerup", endDrag);
+    box.addEventListener("pointercancel", endDrag);
+    box.addEventListener("click", function (e) {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+    box.addEventListener("keydown", function (e) {
+      var chip = e.target.closest("[data-chip]");
+      if (!chip) return;
+      var chips = Array.prototype.slice.call(box.querySelectorAll("[data-chip]"));
+      var index = chips.indexOf(chip);
+      var rtl = getComputedStyle(box).direction === "rtl";
+      var next = null;
+      if (e.key === "Home") next = chips[0];
+      else if (e.key === "End") next = chips[chips.length - 1];
+      else if (e.key === "ArrowLeft") next = chips[index + (rtl ? 1 : -1)];
+      else if (e.key === "ArrowRight") next = chips[index + (rtl ? -1 : 1)];
+      if (!next) return;
+      e.preventDefault();
+      next.focus({ preventScroll: true });
+      scrollMemberChipIntoView(next, true);
+    });
+    updateMemberChipsFade(box);
+  })();
 
   $("memberChips").addEventListener("click", function (e) {
     var chip = e.target.closest("[data-chip]");

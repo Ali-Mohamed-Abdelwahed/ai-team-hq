@@ -14,7 +14,11 @@
     submit: "تسليم submit",
     review: "مراجعة review",
     approval: "قرار اعتماد approval",
-    scope: "نطاق scope"
+    scope: "نطاق scope",
+    distribute: "توزيع distribute",
+    reassign: "إعادة إسناد reassign",
+    cancel: "إلغاء cancel",
+    review_package_generated: "توليد حزمة مراجعة review_package_generated"
   };
   var OUTCOME_LABELS = {
     success: "نجاح success",
@@ -47,6 +51,9 @@
         ? null : Number(event.claimVersion == null ? event.claim_version : event.claimVersion),
       artifactRef: text(event.artifactRef || event.artifact_ref, 1000),
       artifactVersion: text(event.artifactVersion || event.artifact_version, 500),
+      artifactDigest: text(event.artifactDigest || event.artifact_digest, 80),
+      packageId: text(event.packageId || event.package_id, 120),
+      packageDigest: text(event.packageDigest || event.package_digest, 80),
       summary: text(event.summary, 500),
       occurredAt: text(event.occurredAt || event.occurred_at, 80)
     };
@@ -111,6 +118,11 @@
       parts.push("artifact: " + (e.artifactRef || "غير مذكور") +
         " · نسخة " + (e.artifactVersion || "غير مذكورة"));
     }
+    if (e.artifactDigest) parts.push("بصمة محتوى artifact: " + e.artifactDigest);
+    if (e.packageId || e.packageDigest) {
+      parts.push("حزمة مراجعة: " + (e.packageId || "غير مذكورة") +
+        " · بصمة الحزمة " + (e.packageDigest || "غير مذكورة"));
+    }
     if (e.summary) parts.push("وصف الحدث المسجل: " + e.summary);
     if (e.id) parts.push("معرّف الحدث: " + e.id);
     return parts.join(" · ");
@@ -119,6 +131,63 @@
   function seatDisplay(seatId, seatNames) {
     if (!seatId) return "غير محدد";
     return (seatNames && seatNames[seatId]) || seatId;
+  }
+
+
+  // التسلسل القانوني للحزمة/المانيفست: مفاتيح كائن مرتبة أبجديًا
+  // في كل مستوى، مصفوفات بترتيبها، نصوص NFC بسطور LF موحدة،
+  // وأرقام منتهية فقط. البصمة SHA-256 على بايتات UTF-8 لهذا النص
+  // القانوني؛ أي تعديل محتوى بعده يغير البصمة فيُرفض عند المراجعة.
+  function canonicalString(value) {
+    return String(value).normalize("NFC").replace(/\r\n?/g, "\n");
+  }
+  function canonicalizePacketValue(value) {
+    if (value === null || value === undefined) return "null";
+    if (typeof value === "string") return JSON.stringify(canonicalString(value));
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        var numErr = new Error("رقم غير منتهٍ لا يدخل تسلسلًا قانونيًا.");
+        numErr.code = "packet_canonical_invalid";
+        throw numErr;
+      }
+      return JSON.stringify(value);
+    }
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (Array.isArray(value)) {
+      return "[" + value.map(canonicalizePacketValue).join(",") + "]";
+    }
+    if (typeof value === "object") {
+      return "{" + Object.keys(value).sort().map(function (key) {
+        return JSON.stringify(canonicalString(key)) + ":" +
+          canonicalizePacketValue(value[key]);
+      }).join(",") + "}";
+    }
+    var typeErr = new Error("نوع لا يدخل تسلسلًا قانونيًا: " + typeof value);
+    typeErr.code = "packet_canonical_invalid";
+    throw typeErr;
+  }
+  // نص الحزمة القانوني: سطور LF، بلا سطر أخير زائد، وبلا تغيير
+  // أي محتوى آخر. ترويسة التسجيل (package_id/البصمات) خارج هذا
+  // النص فلا تدخل بصمتها في نفسها.
+  function canonicalPacketText(packetText) {
+    return canonicalString(packetText == null ? "" : packetText)
+      .replace(/\n+$/, "");
+  }
+  function reviewPackageHeader(registration) {
+    registration = registration || {};
+    return [
+      "[حزمة مراجعة مسجلة — خارج نص الحزمة القانوني]",
+      "package_id: " + (registration.packageId || registration.package_id || ""),
+      "package_digest: " +
+        (registration.packageDigest || registration.package_digest || ""),
+      "artifact_digest: " +
+        (registration.artifactDigest || registration.artifact_digest || ""),
+      "generating_seat: " +
+        (registration.generatingSeatId || registration.generating_seat_id || ""),
+      "generated_at: " +
+        (registration.generatedAt || registration.generated_at || ""),
+      "--- نص الحزمة القانوني يبدأ بعد هذا السطر ---"
+    ].join("\n");
   }
 
   function buildReviewEvidencePacket(input) {
@@ -141,6 +210,7 @@
       task.assignee_seat_id, 120);
     var artifactRef = text(task.artifactRef || task.artifact_ref, 1000);
     var artifactVersion = text(task.artifactVersion || task.artifact_version, 500);
+    var artifactDigest = text(task.artifactDigest || task.artifact_digest, 80);
     var lines = [
       "طلب مراجعة مستقلة بالأدلة الخام — مقر فريق AI",
       "إلى المراجع المحدد: " + seatDisplay(reviewerId, seatNames) +
@@ -172,6 +242,8 @@
         (executorId ? " (" + executorId + ")" : ""),
       "- مرجع artifact المطلوب الحكم عليه: " + (artifactRef || "غير مسلم بعد"),
       "- نسخة artifact الدقيقة: " + (artifactVersion || "غير مسلمة بعد"),
+      "- بصمة محتوى artifact (SHA-256): " +
+        (artifactDigest || "غير مسلمة — نسخة قديمة بلا بصمة لا تُغلق بمراجعة جديدة؛ يلزم إعادة تسليم بنفس المرجع والنسخة مع البصمة"),
       "",
       "وقائع مسجلة خام من task_evidence_events، مرتبة بوقت الخادم:",
     ];
@@ -192,9 +264,11 @@
       "- هو سجل نظام داخلي append-only، لا توقيع تشفيري مستقل، ولا يثبت وحده صحة محتوى artifact أو وقوع فعل خارج النظام.",
       "- هوية Instinct ما زالت بسر عائلة جسر مشترك حتى فصل الأسرار؛ actor_seat_id هو كرسي الجسر المطابق للسر، لا إثبات تشفيري منفصل لكل حساب Instinct.",
       "- أي حدث غائب أو evidence_log_failed ظاهر في رد الجسر يعني فجوة دليل يجب التحفظ عليها، لا افتراض أن المحاولة لم تحدث.",
+      "- بصمة المحتوى تربط الحكم بمحتوى artifact أو manifestه القانوني كما سلّمه المنفذ؛ هي لا تثبت وحدها أن المحتوى صحيح، وعلى المراجع حساب بصمة ما فحصه فعلًا ومقارنتها قبل GO.",
+      "- هذه الحزمة لا تُقبل للمراجعة عبر الجسر حتى تُسجل بحدث review_package_generated يرجع package_id وبصمة حزمة SHA-256 على نصها القانوني (مفاتيح مرتبة إن كانت كائنًا، UTF-8، سطور LF). حزمة غير مسجلة أو معدلة بعد التوليد تُرفض، وترويسة التسجيل خارج النص القانوني.",
       "",
       "المطلوب منك:",
-      "ابدأ ردك بسطر واحد فقط: GO أو NO-GO، على مرجع artifact ونسخته الدقيقة أعلاه فقط، ثم سبب قصير يميز الوقائع المسجلة من ملخص المنفذ ويذكر أي تحفظ على فجوات السجل أو حدوده. لا تنفذ فعلًا خارجيًا ولا تعدل ملفات."
+      "ابدأ ردك بسطر واحد فقط: GO أو NO-GO، على مرجع artifact ونسخته وبصمة محتواه الدقيقة أعلاه فقط، وردد في طلب المراجعة عبر الجسر artifact_digest وpackage_id وبصمة الحزمة كما في ترويسة التسجيل حرفيًا؛ اختلاف أي بصمة يرفض الحكم. ثم سبب قصير يميز الوقائع المسجلة من ملخص المنفذ ويذكر أي تحفظ على فجوات السجل أو حدوده. لا تنفذ فعلًا خارجيًا ولا تعدل ملفات."
     );
     return lines.join("\n");
   }
@@ -207,6 +281,9 @@
     eventsForTask: eventsForTask,
     formatEvidenceTime: formatEvidenceTime,
     formatEvidenceEvent: formatEvidenceEvent,
+    canonicalizePacketValue: canonicalizePacketValue,
+    canonicalPacketText: canonicalPacketText,
+    reviewPackageHeader: reviewPackageHeader,
     buildReviewEvidencePacket: buildReviewEvidencePacket
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
