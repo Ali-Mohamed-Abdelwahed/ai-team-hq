@@ -1,0 +1,252 @@
+/* عارض ملفات/نتائج المهام داخل المقر.
+ *
+ * الحقيقة الحالية: صف المهمة يحفظ artifact_ref/version/digest
+ * وresult_summary فقط، لا النص الكامل. النص الكامل إن وجد يكون
+ * في رسالة تسليم العضو بالشات. لا نربط رسالة بمهمة إلا إذا
+ * احتوت حرفيًا على ref وversion وdigest الكاملين معًا؛ ref وحده
+ * أو بصمة قصيرة لا يكفيان ولا نخترع محتوى مفقودًا.
+ */
+(function (global) {
+  "use strict";
+
+  var DIGEST_RE = /^sha256:[0-9a-f]{64}$/i;
+  var MARKER_RE = /(?:^|\s)ref=([^\s]+)\s+version=([^\s]+)\s+digest=(sha256:[0-9a-f]{64})(?=$|\s)/i;
+
+  function text(value) {
+    return String(value == null ? "" : value).trim();
+  }
+  function parseMarker(body) {
+    var match = String(body || "").match(MARKER_RE);
+    if (!match) return null;
+    return {
+      ref: match[1],
+      version: match[2],
+      digest: match[3].toLowerCase(),
+      raw: match[0].trim()
+    };
+  }
+  function taskMarker(task) {
+    if (!task || !text(task.artifactRef) || !text(task.artifactVersion) ||
+        !DIGEST_RE.test(text(task.artifactDigest))) return null;
+    return {
+      ref: text(task.artifactRef),
+      version: text(task.artifactVersion),
+      digest: text(task.artifactDigest).toLowerCase()
+    };
+  }
+  function markerMatchesTask(marker, task) {
+    var expected = taskMarker(task);
+    return !!marker && !!expected &&
+      marker.ref === expected.ref &&
+      marker.version === expected.version &&
+      marker.digest.toLowerCase() === expected.digest;
+  }
+  function stripMarker(body) {
+    return String(body || "")
+      .replace(/(?:^|\n)[^\n]*\bref=[^\s]+\s+version=[^\s]+\s+digest=sha256:[0-9a-f]{64}[^\n]*(?:\n|$)/i, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+  function messageTime(message) {
+    var value = Date.parse(message && message.createdAt || "");
+    return Number.isFinite(value) ? value : 0;
+  }
+  function findArtifactMessage(task, messages) {
+    var expected = taskMarker(task);
+    if (!expected || !Array.isArray(messages)) return null;
+    var candidates = messages.filter(function (message) {
+      if (!message || message.roomId !== task.roomId) return false;
+      return markerMatchesTask(parseMarker(message.body), task);
+    });
+    if (!candidates.length) return null;
+    var submittedAt = Date.parse(task.artifactSubmittedAt || "");
+    candidates.sort(function (a, b) {
+      var aExecutor = task.artifactSubmittedBySeatId &&
+        a.senderId === task.artifactSubmittedBySeatId ? 0 : 1;
+      var bExecutor = task.artifactSubmittedBySeatId &&
+        b.senderId === task.artifactSubmittedBySeatId ? 0 : 1;
+      if (aExecutor !== bExecutor) return aExecutor - bExecutor;
+      if (Number.isFinite(submittedAt)) {
+        var aDistance = Math.abs(messageTime(a) - submittedAt);
+        var bDistance = Math.abs(messageTime(b) - submittedAt);
+        if (aDistance !== bDistance) return aDistance - bDistance;
+      }
+      return messageTime(b) - messageTime(a);
+    });
+    return candidates[0];
+  }
+  function resolveArtifact(task, messages) {
+    var marker = taskMarker(task);
+    if (!marker) {
+      return {
+        available: false, source: "none", text: "", message: null,
+        reason: "لا نتيجة مسلمة بمرجع ونسخة وبصمة كاملة بعد."
+      };
+    }
+    if (text(task.artifactContent)) {
+      return {
+        available: true, source: "task", text: String(task.artifactContent),
+        message: null, marker: marker,
+        reason: "النص الكامل محفوظ في بطاقة المهمة."
+      };
+    }
+    var message = findArtifactMessage(task, messages);
+    if (message) {
+      var body = stripMarker(message.body);
+      if (body) {
+        return {
+          available: true, source: "message", text: body,
+          message: message, marker: marker,
+          reason: "وُجد نص رسالة التسليم المرتبطة يقينًا بالمرجع والنسخة والبصمة الكاملة."
+        };
+      }
+    }
+    return {
+      available: false, source: "missing", text: "", message: message,
+      marker: marker,
+      reason: "النص الكامل غير محفوظ في بطاقة المهمة، ولم توجد رسالة تسليم مرتبطة يقينًا بالمرجع والنسخة والبصمة الكاملة."
+    };
+  }
+
+  function versionLabel(task, marker) {
+    var version = text(marker && marker.version || task && task.artifactVersion);
+    if (!version) return "";
+    return /^v\d+$/i.test(version) ? version.toLowerCase() : version;
+  }
+  function truncateName(value, limit) {
+    var clean = text(value).replace(/\s+/g, " ");
+    if (clean.length <= limit) return clean;
+    var cut = clean.slice(0, limit + 1);
+    var space = cut.lastIndexOf(" ");
+    if (space >= 18) cut = cut.slice(0, space);
+    return cut.replace(/[،؛:.-]+$/, "") + "…";
+  }
+  function slugDisplayName(ref) {
+    var slug = text(ref).toLowerCase()
+      .replace(/^hq[-_:]/, "")
+      .replace(/[-_:]v\d+$/, "");
+    if (slug.indexOf("delivery-channels-matrix") !== -1) {
+      return "مصفوفة قنوات التسليم";
+    }
+    if (slug.indexOf("antigravity") !== -1 &&
+        /(spec|original|attachment|file)/.test(slug)) {
+      return "مواصفة وصول الأصل لAntigravity";
+    }
+    if (/(email|mail)/.test(slug) && /(attachment|receipt|acceptance)/.test(slug)) {
+      return "قبول مرفق الإيميل وسطر الاستلام";
+    }
+    if (/(manifest|no-go|go)/.test(slug) && /(test|acceptance)/.test(slug)) {
+      return "اختبارات منع GO بلا أصل";
+    }
+    var words = {
+      delivery: "التسليم", channels: "قنوات", channel: "قناة",
+      matrix: "مصفوفة", attachment: "المرفقات", attachments: "المرفقات",
+      receipt: "الاستلام", email: "الإيميل", acceptance: "قبول",
+      test: "اختبارات", tests: "اختبارات", spec: "مواصفة",
+      audit: "تدقيق", report: "تقرير", plan: "خطة",
+      review: "مراجعة", artifact: "ملف", result: "نتيجة",
+      original: "الأصل", file: "الملف", security: "الأمان",
+      memory: "الذاكرة", room: "الغرفة", suggestion: "الاقتراح",
+      task: "المهمة", proposal: "المقترح"
+    };
+    var translated = slug.split(/[-_:]+/).map(function (part) {
+      return words[part] || "";
+    }).filter(Boolean);
+    // إزالة تكرار متتالٍ مثل قنوات قنوات مع الحفاظ على الترتيب.
+    translated = translated.filter(function (word, index) {
+      return index === 0 || word !== translated[index - 1];
+    });
+    return translated.length >= 2 ? translated.join(" ") : "";
+  }
+  function shortDisplayName(task, marker) {
+    var version = versionLabel(task, marker);
+    var explicit = text(task && (task.artifactTitle || task.artifact_title));
+    var fromSlug = slugDisplayName(marker && marker.ref || task && task.artifactRef);
+    var title = explicit || fromSlug || text(task && task.title) || "ملف نتيجة المهمة";
+    title = title
+      .replace(/^(تدقيق|تنفيذ|إعداد|كتابة|عمل)\s+/, "")
+      .replace(/\s+v\d+$/i, "")
+      .trim();
+    var base = truncateName(title, 42);
+    return version ? base + " " + version : base;
+  }
+  function fullDisplayTitle(task, marker) {
+    var version = versionLabel(task, marker);
+    var title = text(task && (task.artifactTitle || task.title)) ||
+      slugDisplayName(marker && marker.ref || task && task.artifactRef) ||
+      "ملف نتيجة المهمة";
+    return version && !new RegExp("\\b" + version + "\\b", "i").test(title)
+      ? title + " " + version : title;
+  }
+  function safeFilename(task) {
+    var base = [task && task.artifactRef, task && task.artifactVersion]
+      .filter(Boolean).join("-") || "hq-artifact";
+    base = base.replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "").slice(0, 100) || "hq-artifact";
+    return base + ".md";
+  }
+  function metadataText(task) {
+    var marker = taskMarker(task) || {};
+    return [
+      "ref=" + (marker.ref || text(task && task.artifactRef)),
+      "version=" + (marker.version || text(task && task.artifactVersion)),
+      "digest=" + (marker.digest || text(task && task.artifactDigest))
+    ].join(" ");
+  }
+  function downloadText(task, resolved) {
+    var marker = taskMarker(task) || {};
+    var head = [
+      "# " + (text(task && task.title) || "نتيجة مهمة"),
+      "",
+      "- المرجع: `" + (marker.ref || "") + "`",
+      "- النسخة: `" + (marker.version || "") + "`",
+      "- البصمة: `" + (marker.digest || "") + "`",
+      ""
+    ].join("\n");
+    if (resolved && resolved.available) return head + resolved.text + "\n";
+    return head + [
+      "## النص الكامل غير محفوظ",
+      "",
+      resolved && resolved.reason ? resolved.reason : "النص الكامل غير محفوظ في بطاقة المهمة.",
+      "",
+      "## ملخص النتيجة المحفوظ فقط",
+      "",
+      text(task && task.resultSummary) || "لا ملخص محفوظ.",
+      ""
+    ].join("\n");
+  }
+  function reattachRequest(task, executorMention) {
+    var marker = taskMarker(task) || {};
+    return [
+      executorMention || "@Muse",
+      "طلب كامل: أعد إرفاق النص الكامل لنتيجة مهمة «" +
+        (text(task && task.title) || "غير مذكورة") + "» داخل المقر.",
+      "الهدف: أن يقدر Ali يفتح الملف من زر «عرض الملف» بلا بحث خارجي.",
+      "النطاق: نفس النتيجة المسلمة فقط، بلا تغيير محتوى أو نسخة أو بصمة؛ الصق النص الكامل في رسالة واحدة أو أرفقه ملف .md داخل نفس الغرفة.",
+      "المدخلات المؤكدة: ref=" + (marker.ref || "") +
+        " version=" + (marker.version || "") +
+        " digest=" + (marker.digest || "") + ".",
+      "معايير القبول: النص الكامل ظاهر داخل المقر، والمرجع والنسخة والبصمة الكاملة مطابقة حرفيًا، ولا رابط خارجي ولا ادعاء أن الملخص هو الملف.",
+      "الناتج: رسالة تسليم واحدة فيها النص الكامل ثم سطر ref/version/digest، أو مرفق .md مع نفس السطر.",
+      "ما لا يُفعل: لا تنفيذ جديد، لا نشر، لا إرسال خارجي، لا تغيير النتيجة، ولا منشن إضافي ناقص.",
+      "شروط التوقف: لو النص الأصلي غير موجود أو بصمته لا تطابق، قل ذلك صراحة ولا تخترع بديلًا؛ يحتاج تسليم نسخة جديدة ومراجعة جديدة."
+    ].join("\n");
+  }
+
+  var api = {
+    parseMarker: parseMarker,
+    taskMarker: taskMarker,
+    markerMatchesTask: markerMatchesTask,
+    stripMarker: stripMarker,
+    findArtifactMessage: findArtifactMessage,
+    resolveArtifact: resolveArtifact,
+    shortDisplayName: shortDisplayName,
+    fullDisplayTitle: fullDisplayTitle,
+    safeFilename: safeFilename,
+    metadataText: metadataText,
+    downloadText: downloadText,
+    reattachRequest: reattachRequest
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  global.HQArtifactViewer = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);

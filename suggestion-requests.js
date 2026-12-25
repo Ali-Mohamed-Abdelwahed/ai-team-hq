@@ -145,6 +145,53 @@
     return "[طلب اقتراح تعديل: " + text(requestId) + "]";
   }
 
+  // كود قصير للعرض فقط (#D0F5 من أول 4 hex): Ali والعضو يشوفوا
+  // رقمًا صغيرًا يميز الطلب، والUUID الكامل يفضل داخليًا في
+  // العلامة الخادمية والربط بين الرد والفحص والقرار والتحويل.
+  // الكود مش مفتاح ولا يغني عن UUID في أي منطق.
+  function shortCode(requestId) {
+    var hex = text(requestId).replace(/[^0-9a-f]/gi, "");
+    return hex.length >= 4 ? "#" + hex.slice(0, 4).toUpperCase() : "";
+  }
+
+  var MARKER_RE =
+    /\[طلب اقتراح تعديل:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i;
+  function parseRequestMarker(body) {
+    var match = MARKER_RE.exec(String(body || ""));
+    if (!match) return null;
+    return { id: match[1].toLowerCase(), code: shortCode(match[1]) };
+  }
+
+  // رسالة الإيقاظ مولّدة من قالبنا (طلب أول أو إعادة إيقاظ بطلب
+  // تعديل)، فتتعرف بجمل القالب الثابتة مع العلامة. رد العضو
+  // بالعناوين الستة لا يحمل جمل القالب، فلا يُطوى ولا يختفي
+  // اقتراحه من الشات. العرض فقط: النص الأصلي والعلامة كما هما.
+  function isWakeMessage(body) {
+    var value = String(body || "");
+    return !!parseRequestMarker(value) &&
+      (value.indexOf("ده طلب اقتراح تعديل واحد من Ali") !== -1 ||
+        value.indexOf("طلب تعديل اقتراحك قبل ما يكمل") !== -1);
+  }
+
+  // ملخص عرض من نص الإيقاظ نفسه لو سجل الطلب مش محمل بعد:
+  // الموضوع والغرفة من سطور القالب، وملحوظة طلب التعديل إن وجدت.
+  function wakeSummary(body) {
+    var value = String(body || "");
+    var parsed = parseRequestMarker(value);
+    function line(label) {
+      var match = new RegExp("^" + label + ":\\s*(.+)$", "m").exec(value);
+      return match ? match[1].trim() : "";
+    }
+    var change = /طلب تعديل اقتراحك قبل ما يكمل:\s*(.+)/.exec(value);
+    return {
+      id: parsed ? parsed.id : "",
+      code: parsed ? parsed.code : "",
+      topic: line("الموضوع"),
+      room: line("الغرفة/المشروع"),
+      changeNote: change ? change[1].trim() : ""
+    };
+  }
+
   // نص الإيقاظ: request اقتراح لا تنفيذ، بصيغة رد ثابتة حتى يقدر
   // Muse يفحصه ويقارنه. الرد يرجع بمنشن Muse وبالعلامة نفسها.
   function buildRequestMessage(request, seat, room) {
@@ -423,6 +470,10 @@
     normalizeRequest: normalizeRequest,
     validateRequest: validateRequest,
     requestMarker: requestMarker,
+    shortCode: shortCode,
+    parseRequestMarker: parseRequestMarker,
+    isWakeMessage: isWakeMessage,
+    wakeSummary: wakeSummary,
     buildRequestMessage: buildRequestMessage,
     normalizeReply: normalizeReply,
     validateReply: validateReply,

@@ -46,6 +46,8 @@
   var searchDebounce = null;
   var searchHighlightId = "";
   var searchHighlightTimer = null;
+  var artifactViewerState = null;
+  var artifactViewerOpener = null;
   var TASK_STATUSES = window.HQ_TASK_STATUSES;
   var METHODS = window.HQ_METHODS || {};
   var state = {
@@ -1252,6 +1254,183 @@
   function plainBodyHtml(body) {
     return '<div class="msg-body">' + highlightMentions(esc(body)) + "</div>";
   }
+  // رسالة إيقاظ طلب اقتراح التعديل: بطاقة مضغوطة بسطر واضح
+  // (الكود القصير/العضو/الغرفة/الموضوع/الحالة الحية من سجل
+  // الطلب) ونص الإيقاظ الطويل مطوي في تفاصيل، فلا فقاعة زرقاء
+  // ضخمة ولا UUID ظاهر مرتين. النص الأصلي والعلامة الخادمية
+  // بالUUID الكامل باقيان حرفيًا داخل التفاصيل، والربط بالرد
+  // والفحص لا يتغير؛ ده عرض فقط. رد العضو نفسه لا يُطوى.
+  function suggestionWakeCardHtml(m) {
+    var mod = window.HQSuggestionRequests;
+    if (!mod || !mod.isWakeMessage || !mod.isWakeMessage(m.body)) return "";
+    var summary = mod.wakeSummary(m.body);
+    var request = suggestionById(summary.id);
+    var memberId = request ? request.memberSeatId
+      : (m.recipients || []).filter(function (id) { return id !== "muse"; })[0] ||
+        (m.recipients || [])[0] || "";
+    var seat = seatById(memberId);
+    var room = request ? roomById(request.roomId) : null;
+    var topic = (request && request.topic) || summary.topic ||
+      (summary.changeNote
+        ? "طلب تعديل الاقتراح: " + summary.changeNote : "اقتراح تعديل واحد");
+    var status = request ? suggestionStatusLabel(request.status) : "عند العضو";
+    var line = "إلى " + (seat ? seat.name : memberId || "العضو") +
+      ((room && room.name) || summary.room
+        ? " · " + ((room && room.name) || summary.room) : "") +
+      " — " + topic;
+    return '<div class="msg-body suggestion-wake-card">' +
+      '<div class="suggestion-wake-head"><b>طلب اقتراح تعديل ' +
+      '<span class="suggestion-code" dir="ltr" title="رقم الطلب الكامل داخلي للربط: ' +
+      esc(summary.id) + '">' + esc(summary.code) + "</span></b>" +
+      '<span class="status-chip">' + esc(status) + "</span></div>" +
+      '<p class="suggestion-wake-line">' + esc(line) + "</p>" +
+      '<details class="suggestion-wake-details">' +
+      "<summary>نص الطلب كامل</summary>" +
+      '<div class="suggestion-wake-full">' +
+      highlightMentions(esc(m.body)) + "</div></details></div>";
+  }
+
+  // ---------- عارض ملف نتيجة المهمة داخل المقر ----------
+  // ref/version/digest بيانات ربط داخلية، ليست رابطًا ولا بحثًا.
+  // النص الكامل يأتي من artifact_content مستقبلًا أو من رسالة
+  // تسليم مرتبطة يقينًا بالثلاثة كاملة؛ غير ذلك نعرض الغياب
+  // صراحة وطلب إعادة إرفاق، ولا نحوّل الملخص إلى ملف مدّعى.
+  function artifactModule() { return window.HQArtifactViewer || null; }
+  function artifactTaskForMessage(message) {
+    var mod = artifactModule();
+    var marker = mod && mod.parseMarker(message && message.body);
+    if (!marker) return null;
+    return state.tasks.filter(function (task) {
+      return task.roomId === message.roomId &&
+        mod.markerMatchesTask(marker, task);
+    })[0] || null;
+  }
+  function artifactDisplayBody(message) {
+    var mod = artifactModule();
+    if (!mod || !mod.parseMarker(message && message.body)) {
+      return message && message.body || "";
+    }
+    return mod.stripMarker(message.body);
+  }
+  function artifactNameButtonHtml(task, marker) {
+    var mod = artifactModule();
+    var name = mod.shortDisplayName(task, marker);
+    var full = mod.fullDisplayTitle(task, marker);
+    return '<button type="button" class="artifact-name-btn" data-artifact-view="' +
+      esc(task.id) + '" title="عرض ملف: ' + esc(full) +
+      '" aria-label="عرض ملف ' + esc(full) + '">' +
+      '<span class="artifact-name-text">' + esc(name) + '</span></button>';
+  }
+  function artifactMessageCardHtml(message) {
+    var mod = artifactModule();
+    var marker = mod && mod.parseMarker(message && message.body);
+    if (!marker) return "";
+    var task = artifactTaskForMessage(message);
+    if (!task) {
+      var orphanName = mod.shortDisplayName(
+        { artifactRef: marker.ref, artifactVersion: marker.version }, marker);
+      return '<div class="artifact-message-card is-unlinked">' +
+        '<div class="artifact-message-main">' +
+        '<span class="artifact-name-static" title="' + esc(orphanName) + '">' +
+        esc(orphanName) + '</span>' +
+        '<small>الاسم ده مش مربوط بيقين ببطاقة مهمة محملة دلوقتي، فمش قابل للضغط؛ نص الرسالة نفسه ظاهر فوق، والمرجع الكامل لا يفتح بحثًا خارجيًا.</small>' +
+        '</div></div>';
+    }
+    return '<div class="artifact-message-card">' +
+      '<div class="artifact-message-main"><small>ملف نتيجة مهمة — دوس الاسم للعرض داخل المقر</small>' +
+      artifactNameButtonHtml(task, marker) + '</div></div>';
+  }
+  function artifactReviewText(task) {
+    if (!task || !task.reviewStatus || task.reviewStatus === "not_started") {
+      return "لا حكم مراجع بعد";
+    }
+    return reviewStatusLabel(task) +
+      (task.reviewedBySeatId ? " · " + seatName(task.reviewedBySeatId) : "") +
+      (task.reviewedAt ? " · " + fmtDate(task.reviewedAt) : "") +
+      (task.reviewNote ? " · " + task.reviewNote : "");
+  }
+  function openArtifactViewer(task, opener, orphanMessage) {
+    var mod = artifactModule();
+    var dialog = $("artifactDialog");
+    if (!mod || !dialog || !task) return;
+    var resolved = orphanMessage
+      ? { available: true, source: "message",
+          text: mod.stripMarker(orphanMessage.body), message: orphanMessage,
+          reason: "النص من رسالة التسليم نفسها؛ لا بطاقة مهمة مطابقة محملة الآن." }
+      : mod.resolveArtifact(task, state.messages);
+    artifactViewerState = { task: task, resolved: resolved };
+    artifactViewerOpener = opener || document.activeElement;
+    $("artifactDialogTitle").textContent = task.title || task.artifactRef || "ملف نتيجة المهمة";
+    $("artifactDialogMeta").textContent =
+      "المنفذ: " + seatName(task.artifactSubmittedBySeatId || task.assignee) +
+      " · النسخة: " + (task.artifactVersion || "غير مذكورة") +
+      " · البصمة: " + shortDigest(task.artifactDigest) +
+      (task.artifactSubmittedAt ? " · سُلّم " + fmtDate(task.artifactSubmittedAt) : "") +
+      " · المراجعة: " + artifactReviewText(task);
+    $("artifactDialogStatus").textContent = resolved.available
+      ? "✓ " + resolved.reason
+      : "النص الكامل غير محفوظ في بطاقة المهمة. " + resolved.reason;
+    $("artifactDialogStatus").classList.toggle("is-missing", !resolved.available);
+    $("artifactDialogContent").textContent = resolved.available
+      ? resolved.text
+      : "النص الكامل غير محفوظ في بطاقة المهمة.\n\n" +
+        "ملخص النتيجة المحفوظ فقط (مش الملف):\n" +
+        (task.resultSummary || "لا ملخص محفوظ.");
+    $("artifactDialogFullMeta").textContent = mod.metadataText(task);
+    $("artifactCopyBtn").textContent = resolved.available ? "نسخ النص" : "نسخ المرجع والبصمة";
+    $("artifactReattachBtn").hidden = !!resolved.available;
+    $("artifactDialogHint").textContent = resolved.available
+      ? "النص المعروض من داخل المقر؛ المرجع والبصمة الكاملة في التفاصيل تحت."
+      : "زر إعادة الإرفاق يجهز طلبًا كاملًا في صندوق الكتابة ولا يرسله؛ راجعه ثم ابعته بنفسك.";
+    if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    else if (!dialog.open) dialog.setAttribute("open", "");
+    $("artifactDialogClose").focus({ preventScroll: true });
+  }
+  function closeArtifactViewer() {
+    var dialog = $("artifactDialog");
+    if (dialog && dialog.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+    if (artifactViewerOpener && artifactViewerOpener.focus) {
+      artifactViewerOpener.focus({ preventScroll: true });
+    }
+  }
+  function downloadArtifactViewer() {
+    var mod = artifactModule();
+    if (!mod || !artifactViewerState) return;
+    var task = artifactViewerState.task;
+    var blob = new Blob([mod.downloadText(task, artifactViewerState.resolved)],
+      { type: "text/markdown;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = mod.safeFilename(task);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    $("artifactDialogHint").textContent = artifactViewerState.resolved.available
+      ? "نزل ملف .md بالنص الكامل وبيانات المرجع والنسخة والبصمة."
+      : "نزل ملف .md يوضح أن النص الكامل غير محفوظ، مع الملخص والمرجع والبصمة فقط.";
+  }
+  function prepareArtifactReattach() {
+    var mod = artifactModule();
+    if (!mod || !artifactViewerState) return;
+    var task = artifactViewerState.task;
+    var seat = seatById(task.artifactSubmittedBySeatId || task.assignee);
+    var mention = seat && seat.handle ? "@" + seat.handle : "@Muse";
+    var request = mod.reattachRequest(task, mention);
+    var composer = $("composerText");
+    closeArtifactViewer();
+    composer.value = composer.value.trim()
+      ? composer.value.replace(/\s+$/, "") + "\n\n" + request
+      : request;
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+    composer.focus({ preventScroll: true });
+    composer.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   // ---------- حزمة بصرية: Muse افتراضيًا، Ali fallback ----------
   function visualModule() { return window.HQVisualEvidence || null; }
   function setVisualStatus(message, isError) {
@@ -2061,15 +2240,18 @@
         var s = seatById(id);
         return s ? s.name : id;
       });
+      var wakeHtml = suggestionWakeCardHtml(m);
+      if (wakeHtml) cls += " msg-suggestion-wake";
       return '<article class="' + cls +
         (m.id === searchHighlightId ? " is-search-hit" : "") +
         '" data-message-id="' + esc(m.id) + '"' + style + ">" +
         '<div class="msg-name"><span style="color:' + esc(color) + '">' + esc(m.senderName) + "</span>" +
         (recipients.length ? '<span class="hint">إلى: ' + esc(recipients.join("، ")) + "</span>" : "") +
         "</div>" +
-        (m.senderType === "agent"
-          ? agentBodyHtml(visualBodyParts(m.body).display)
-          : plainBodyHtml(visualBodyParts(m.body).display)) +
+        (wakeHtml || (m.senderType === "agent"
+          ? agentBodyHtml(visualBodyParts(artifactDisplayBody(m)).display)
+          : plainBodyHtml(visualBodyParts(artifactDisplayBody(m)).display))) +
+        artifactMessageCardHtml(m) +
         messageAttachmentsHtml(m) +
         messageVisualHtml(m.body) +
         deliveryChipsHtml(m) +
@@ -2994,6 +3176,9 @@
         '<div class="task-controls">' +
         '<label>مسندة إلى<select data-act="assignee">' + seatOptions(t.assignee, true) + "</select></label>" +
         '<label>الحالة<select data-act="status">' + statusOpts + "</select></label>" +
+        (t.artifactRef && artifactModule()
+          ? '<span class="artifact-task-file"><small>الملف:</small>' +
+            artifactNameButtonHtml(t, artifactModule().taskMarker(t)) + '</span>' : "") +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="packet">حزمة مهمة</button>' +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="evidence-packet">حزمة مراجعة بالأدلة</button>' +
         "</div></article>";
@@ -3483,10 +3668,15 @@
     var room = roomById(request.roomId);
     var kindLabel = suggestionModule && suggestionModule.KIND_LABELS[request.kind]
       ? suggestionModule.KIND_LABELS[request.kind] : request.kind;
+    var code = suggestionModule && suggestionModule.shortCode
+      ? suggestionModule.shortCode(request.id) : "";
     var html = '<article class="suggestion-card" data-suggestion="' + esc(request.id) + '">' +
       '<div class="suggestion-card-head"><h5>' +
       esc(seat ? seatLabel(seat) : request.memberSeatId) + " — " +
-      esc(room ? room.name : request.roomId) + "</h5>" +
+      esc(room ? room.name : request.roomId) +
+      (code ? ' <span class="suggestion-code" dir="ltr" ' +
+        'title="رقم الطلب الكامل داخلي للربط: ' + esc(request.id) + '">' +
+        esc(code) + "</span>" : "") + "</h5>" +
       '<span class="status-chip">' + esc(suggestionStatusLabel(request.status)) +
       "</span></div>" +
       "<p><b>الموضوع:</b> " + esc(request.topic) + "</p>" +
@@ -3547,10 +3737,17 @@
     }).length;
     var line = $("suggestionCountsLine");
     if (line) {
-      line.textContent = "مستنية قرارك: " + counts.awaitingAli +
-        " · عند العضو: " + counts.awaitingMember +
-        " · عند Muse للفحص: " + counts.awaitingPresident +
-        " · السجل: " + counts.history;
+      // كل عدّاد شريحة واحدة لا تنكسر، فلا يقف رقم وحيد في سطر
+      // عند ضيق الدرج أو الهاتف؛ الالتفاف بين الشرائح بس.
+      line.innerHTML = [
+        ["مستنية قرارك", counts.awaitingAli],
+        ["عند العضو", counts.awaitingMember],
+        ["عند Muse للفحص", counts.awaitingPresident],
+        ["السجل", counts.history]
+      ].map(function (item) {
+        return '<span class="suggestion-count">' + esc(item[0]) +
+          ": <b>" + item[1] + "</b></span>";
+      }).join("");
     }
     var tab = $("suggestionDecisionTab");
     if (tab) tab.textContent = "اقتراحات تعديل مستنية قرارك: " + counts.awaitingAli;
@@ -3613,9 +3810,12 @@
       });
       member.innerHTML = eligible.map(function (seat) {
         var manual = seat.connection !== "connected";
+        // الاسم وحالة الاتصال بس، بلا مقبض مكرر: «Muse (@Muse)
+        // — متصل» كانت تنقص وتتلخبط اتجاهيًا في select ضيق.
+        // الاسم وحده مميز لكل مقعد، والمقبض ظاهر في الشات.
         return '<option value="' + esc(seat.id) + '"' +
           (seat.id === selected ? " selected" : "") + ">" +
-          esc(seatLabel(seat) + (manual ? " — غير متصل، يدوي" : " — متصل")) +
+          esc(seat.name + (manual ? " — غير متصل، يدوي" : " — متصل")) +
           "</option>";
       }).join("");
       if (selected && eligible.some(function (s) { return s.id === selected; })) {
@@ -4913,6 +5113,52 @@
     var seat = (msg.recipients || []).map(seatById).filter(Boolean)[0] || state.seats[0];
     if (seat) showMessagePacket(msg.body, seat);
   });
+
+
+  document.addEventListener("click", function (e) {
+    var viewBtn = e.target.closest("[data-artifact-view], [data-artifact-message]");
+    if (!viewBtn) return;
+    var taskId = viewBtn.getAttribute("data-artifact-view");
+    if (taskId) {
+      openArtifactViewer(taskById(taskId), viewBtn);
+      return;
+    }
+    var messageId = viewBtn.getAttribute("data-artifact-message");
+    var message = state.messages.filter(function (m) { return m.id === messageId; })[0];
+    var mod = artifactModule();
+    var marker = mod && message && mod.parseMarker(message.body);
+    if (!message || !marker) return;
+    openArtifactViewer({
+      id: "", roomId: message.roomId, title: marker.ref,
+      artifactRef: marker.ref, artifactVersion: marker.version,
+      artifactDigest: marker.digest,
+      artifactSubmittedBySeatId: message.senderId,
+      artifactSubmittedAt: message.createdAt,
+      assignee: message.senderId, resultSummary: "",
+      reviewStatus: "not_started"
+    }, viewBtn, message);
+  });
+  $("artifactDialogClose").addEventListener("click", closeArtifactViewer);
+  $("artifactDialog").addEventListener("click", function (e) {
+    if (e.target === $("artifactDialog")) closeArtifactViewer();
+  });
+  $("artifactDialog").addEventListener("close", function () {
+    if (artifactViewerOpener && artifactViewerOpener.focus) {
+      artifactViewerOpener.focus({ preventScroll: true });
+    }
+  });
+  $("artifactCopyBtn").addEventListener("click", function () {
+    var mod = artifactModule();
+    if (!mod || !artifactViewerState) return;
+    var textToCopy = artifactViewerState.resolved.available
+      ? artifactViewerState.resolved.text
+      : mod.metadataText(artifactViewerState.task);
+    copyText(textToCopy, $("artifactDialogHint"),
+      artifactViewerState.resolved.available
+        ? "نُسخ النص الكامل." : "نُسخ المرجع والنسخة والبصمة.");
+  });
+  $("artifactDownloadBtn").addEventListener("click", downloadArtifactViewer);
+  $("artifactReattachBtn").addEventListener("click", prepareArtifactReattach);
 
   function copyText(text, hintEl, doneText) {
     if (!text) {

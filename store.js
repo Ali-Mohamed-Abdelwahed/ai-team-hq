@@ -1453,6 +1453,7 @@
         artifactRef: r.artifact_ref || "",
         artifactVersion: r.artifact_version || "",
         artifactDigest: r.artifact_digest || "",
+        artifactContent: r.artifact_content || "",
         reviewPackageId: r.review_package_id || "",
         reviewPackageDigest: r.review_package_digest || "",
         artifactSubmittedBySeatId: r.artifact_submitted_by_seat_id || "",

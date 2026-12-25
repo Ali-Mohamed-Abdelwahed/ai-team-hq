@@ -171,6 +171,35 @@ main{max-width:1240px;margin:0 auto;padding:18px clamp(12px,3vw,32px) 56px}
 .msg-system .msg-meta{justify-content:center}
 .mention{color:#93c5fd;font-weight:700}
 .msg-ali .mention{color:#bfdbfe}
+/* بطاقة طلب اقتراح التعديل في الشات: هادية مضغوطة بدل فقاعة
+   Ali الزرقاء الضخمة، والنص الكامل مطوي في تفاصيل. */
+.msg.msg-suggestion-wake{
+  background:rgba(245,158,11,.08);color:var(--ink);
+  border:1px solid rgba(245,158,11,.45);border-start-start-radius:6px;
+}
+.msg-suggestion-wake .msg-meta{color:var(--muted)}
+.msg-suggestion-wake .mention{color:#93c5fd}
+.suggestion-wake-card{white-space:normal;min-width:0}
+.suggestion-wake-head{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:8px;flex-wrap:wrap;min-width:0;
+}
+.suggestion-wake-line{margin:6px 0 0;line-height:1.7;overflow-wrap:anywhere}
+.suggestion-wake-details{margin-top:4px;min-width:0}
+.suggestion-wake-details summary{
+  cursor:pointer;font-weight:700;min-height:44px;
+  display:flex;align-items:center;
+}
+.suggestion-wake-full{
+  white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75;
+  border-top:1px solid var(--line);padding-top:8px;min-width:0;
+}
+.suggestion-code{
+  display:inline-block;white-space:nowrap;vertical-align:baseline;
+  font-family:ui-monospace,Consolas,monospace;font-size:.85em;font-weight:700;
+  border:1px solid rgba(245,158,11,.55);border-radius:999px;
+  padding:1px 8px;background:rgba(245,158,11,.12);
+}
 
 /* Markdown رسائل الأعضاء بعد التنقية (markdown.js): فقرات وقوائم
    وجداول وكود داخل الفقاعة، مع بقاء الاتجاه RTL والعربي كما هو.
@@ -2099,7 +2128,14 @@ main{padding-top:8px;padding-bottom:8px}
 .suggestion-box-head>div{flex:1;min-width:0}
 .suggestion-box-head h3{margin:0 0 4px;font-size:1.12rem}
 .suggestion-toggle{flex:none;min-height:44px}
-.suggestion-counts{font-weight:700;margin:10px 0 8px;line-height:1.7}
+.suggestion-counts{
+  display:flex;flex-wrap:wrap;gap:6px;
+  font-weight:700;margin:10px 0 8px;line-height:1.7;min-width:0;
+}
+.suggestion-count{
+  white-space:nowrap;border:1px solid var(--line);border-radius:999px;
+  padding:3px 10px;background:rgba(255,255,255,.04);
+}
 .suggestion-decision-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
 .suggestion-decision-tab{
   min-height:44px;display:inline-flex;align-items:center;padding:8px 12px;
@@ -2117,9 +2153,13 @@ button.suggestion-decision-tab{cursor:pointer}
   background:var(--panel);padding:14px;margin:0 0 14px;min-width:0;
 }
 .suggestion-form label{display:grid;gap:5px;margin:0 0 10px;min-width:0}
+/* عند ضيق الدرج/الهاتف كل حقل ياخد سطرًا كاملًا بدل select
+   مقصوص الاسم؛ على سطح المكتب حقلان جنب بعض باسم واضح. */
+.suggestion-form .form-row label{flex:1 1 220px;min-width:0}
 .suggestion-form input,.suggestion-form select,.suggestion-card input{
-  width:100%;min-height:44px;box-sizing:border-box;
+  width:100%;max-width:100%;min-width:0;min-height:44px;box-sizing:border-box;
 }
+.suggestion-form select{text-overflow:ellipsis}
 .suggestion-form-actions,.suggestion-actions{
   display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;
 }
@@ -2154,4 +2194,97 @@ button.suggestion-decision-tab{cursor:pointer}
   .suggestion-toggle{width:100%}
   .suggestion-decision-tab{flex:1 1 100%;justify-content:center}
   .suggestion-actions .btn,.suggestion-form-actions .btn{flex:1 1 30%}
+}
+
+/* عارض ملف نتيجة المهمة: ref داخلي لا رابط بحث، والنص داخل
+   المقر. 1280/390/320 بلا قص أفقي وأهداف لمس لا تقل عن 44px. */
+.artifact-message-card{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-top:8px;padding:10px 12px;border:1px solid rgba(196,181,253,.55);
+  border-radius:12px;background:rgba(139,92,246,.12);min-width:0;
+}
+.artifact-message-main{display:grid;gap:2px;min-width:0;line-height:1.55}
+.artifact-message-main span,.artifact-message-main small{overflow-wrap:anywhere}
+.artifact-message-main small{color:var(--muted)}
+.artifact-view-btn{min-height:44px;min-width:44px;flex:0 0 auto;padding:10px 16px}
+.artifact-dialog{
+  width:min(860px,calc(100vw - 24px));max-width:calc(100vw - 24px);
+  max-height:92dvh;overflow:auto;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:16px;
+  background:var(--panel,#171126);color:var(--ink);padding:16px;
+}
+.artifact-dialog::backdrop{background:rgba(0,0,0,.72)}
+.artifact-dialog-head{
+  display:flex;justify-content:space-between;align-items:flex-start;gap:12px;
+}
+.artifact-dialog-head h3{margin:0 0 4px;overflow-wrap:anywhere}
+.artifact-dialog-head .btn{min-height:44px;min-width:44px;flex:0 0 auto}
+.artifact-dialog-meta{margin:0;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+.artifact-dialog-status{
+  margin:12px 0;padding:10px 12px;border-radius:10px;line-height:1.65;
+  background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.45);
+}
+.artifact-dialog-status.is-missing{
+  background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.55);
+}
+.artifact-dialog-content{
+  max-height:56dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
+  word-break:break-word;line-height:1.75;font:inherit;margin:0;
+  padding:14px;border:1px solid var(--line);border-radius:12px;
+  background:rgba(0,0,0,.22);
+}
+.artifact-dialog-details{margin-top:10px}
+.artifact-dialog-details summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+.artifact-dialog-details code{
+  display:block;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;
+  padding:10px;border:1px dashed var(--line);border-radius:10px;
+}
+.artifact-dialog-actions{
+  display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:12px;
+}
+.artifact-dialog-actions .btn{min-height:44px;min-width:44px;padding:10px 16px}
+@media (max-width:640px){
+  .artifact-message-card{align-items:stretch;flex-direction:column}
+  .artifact-view-btn{width:100%}
+  .artifact-dialog{width:calc(100vw - 16px);max-width:calc(100vw - 16px);padding:12px}
+  .artifact-dialog-head{flex-direction:column}
+  .artifact-dialog-head .btn{width:100%}
+  .artifact-dialog-actions .btn{flex:1 1 140px}
+}
+@media (max-width:360px){
+  .artifact-dialog-actions .btn{flex-basis:100%}
+  .artifact-dialog-content{padding:10px}
+}
+
+/* اسم artifact القصير نفسه زر داخلي واضح، لا ref ولا digest
+   في الشات. الاسم مفهوم ومختصر، وellipsis عند الضيق مع title
+   كامل؛ Enter/Space طبيعيان لأنه button حقيقي. */
+.artifact-name-btn{
+  min-height:44px;min-width:44px;max-width:100%;padding:8px 12px;
+  border:1px solid rgba(196,181,253,.65);border-radius:999px;
+  background:rgba(139,92,246,.18);color:#ede9fe;font:inherit;
+  font-weight:800;cursor:pointer;text-align:start;
+}
+.artifact-name-btn:hover,.artifact-name-btn:focus-visible{
+  background:rgba(139,92,246,.3);outline:2px solid rgba(196,181,253,.8);
+  outline-offset:2px;
+}
+.artifact-name-text{
+  display:block;max-width:min(420px,100%);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;
+}
+.artifact-name-static{
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-weight:800;color:#e9d5ff;
+}
+.artifact-message-card.is-unlinked{border-style:dashed;background:rgba(251,191,36,.08)}
+.artifact-task-file{
+  display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;
+}
+.artifact-task-file small{color:var(--muted);white-space:nowrap}
+@media (max-width:640px){
+  .artifact-name-btn{width:100%}
+  .artifact-name-text{max-width:100%}
+  .artifact-task-file{display:flex;width:100%}
+  .artifact-task-file .artifact-name-btn{flex:1 1 auto}
 }

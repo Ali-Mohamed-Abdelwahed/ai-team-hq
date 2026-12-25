@@ -934,6 +934,28 @@
   <p class="hint" id="chatImageMeta"></p>
 </dialog>
 
+<dialog id="artifactDialog" class="artifact-dialog" aria-labelledby="artifactDialogTitle" aria-describedby="artifactDialogMeta">
+  <div class="artifact-dialog-head">
+    <div>
+      <h3 id="artifactDialogTitle">ملف نتيجة المهمة</h3>
+      <p id="artifactDialogMeta" class="artifact-dialog-meta"></p>
+    </div>
+    <button class="btn btn-ghost-light" id="artifactDialogClose" type="button" aria-label="إغلاق عارض الملف">إغلاق ✕</button>
+  </div>
+  <p id="artifactDialogStatus" class="artifact-dialog-status" role="status"></p>
+  <pre id="artifactDialogContent" class="artifact-dialog-content" tabindex="0"></pre>
+  <details class="artifact-dialog-details">
+    <summary>المرجع والبصمة الكاملة</summary>
+    <code id="artifactDialogFullMeta" dir="ltr"></code>
+  </details>
+  <div class="artifact-dialog-actions">
+    <button class="btn btn-accent" id="artifactCopyBtn" type="button">نسخ النص</button>
+    <button class="btn btn-ghost-light" id="artifactDownloadBtn" type="button">تنزيل .md</button>
+    <button class="btn btn-ghost-light" id="artifactReattachBtn" type="button" hidden>جهّز طلب إعادة إرفاق</button>
+  </div>
+  <p id="artifactDialogHint" class="hint" role="status"></p>
+</dialog>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="task-workflow.js"></script>
 <script src="task-evidence.js"></script>
@@ -942,6 +964,7 @@
 <script src="chat-attachments.js"></script>
 <script src="task-proposals.js"></script>
 <script src="suggestion-requests.js"></script>
+<script src="artifact-viewer.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->
