@@ -58,11 +58,443 @@ export function extractGeminiText(payload: any): string {
   return parts.map((p: any) => p?.text || "").join("").trim();
 }
 
-const MEMORY_KIND_LABELS: Record<string, string> = {
+// --- سياق ذاكرة الغرفة المضغوط بحد معلن (نسخة Edge من room-memory-context.js) ---
+// دوال Edge تُنشر ملفًا واحدًا بأداة النشر الحالية، فالمنطق النقي مضمّن
+// هنا بدل استيراد ملف جذر الموقع. أي تعديل في الحدود/الأولوية/القص يجب
+// أن ينعكس في room-memory-context.js ونسختي Edge معًا، والاختبارات تغطي
+// السلوك في المسارات الثلاثة. لا ملخص تلقائي ولا كتابة ذاكرة هنا.
+var MEMORY_CONTEXT_KIND_ORDER = { decision: 0, fact: 1, open_question: 2 };
+var MEMORY_CONTEXT_KIND_LABELS = {
   decision: "قرار معتمد",
   fact: "حقيقة معتمدة",
-  open_question: "سؤال مفتوح",
+  open_question: "سؤال مفتوح — غير محسوم"
 };
+var MEMORY_CONTEXT_KIND_PLURALS = {
+  decision: "قرارات",
+  fact: "حقائق",
+  open_question: "أسئلة مفتوحة"
+};
+
+/* حدود حروف للنص المُدخل نفسه (شاملًا الترويسة وإعلان الحذف/القص)،
+ * لا لرسالة العضو ولا للسياق الحديث. الرموز تقدير تقريبي محافظ:
+ * كل ٣ حروف ≈ رمز واحد، لأن العربية غالبًا أكثف رمزيًا من الإنجليزية.
+ * الإيميل أضيق حتى لا تتضخم رسالة Instinct، وGemini أضيق لأن
+ * سياقه يحمل أيضًا آخر رسائل الغرفة ونص المنشن. */
+var MEMORY_CONTEXT_CHANNEL_BUDGETS = {
+  muse: { maxChars: 6000, maxItemChars: 800 },
+  instinct: { maxChars: 4500, maxItemChars: 650 },
+  antigravity: { maxChars: 6000, maxItemChars: 800 },
+  gemini: { maxChars: 4500, maxItemChars: 650 },
+  packet: { maxChars: 4500, maxItemChars: 650 },
+  default: { maxChars: 4500, maxItemChars: 650 }
+};
+var MEMORY_CONTEXT_CHARS_PER_TOKEN = 3;
+var MEMORY_CONTEXT_MIN_EXCERPT = 120;
+
+function memoryContextText(value: any) {
+  return String(value == null ? "" : value).trim();
+}
+
+function memoryContextCollapseWhitespace(value: any) {
+  return memoryContextText(value).replace(/\s+/g, " ");
+}
+
+function memoryContextEstimateTokens(chars: any) {
+  var n = Number(chars) || 0;
+  return n <= 0 ? 0 : Math.ceil(n / MEMORY_CONTEXT_CHARS_PER_TOKEN);
+}
+
+/* تطبيع للمقارنة وحذف التكرار فقط، لا يغيّر النص المعروض. */
+function memoryContextNormalizeMemoryText(value: any) {
+  return memoryContextCollapseWhitespace(value)
+    .replace(/[ً-ٰٟـ]/g, "")
+    .replace(/[إأآٱ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[٠-٩]/g, function (d) {
+      return String("٠١٢٣٤٥٦٧٨٩".indexOf(d));
+    })
+    .replace(/[۰-۹]/g, function (d) {
+      return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d));
+    })
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function memoryContextCreatedMs(item: any) {
+  var ms = Date.parse(item.createdAt || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function memoryContextNormalizeItem(raw: any, index: any) {
+  raw = raw || {};
+  var body = memoryContextCollapseWhitespace(raw.body);
+  return {
+    id: memoryContextText(raw.id) || ("memory-" + (index + 1)),
+    kind: memoryContextText(raw.kind),
+    body: body,
+    status: memoryContextText(raw.status),
+    roomId: memoryContextText(raw.roomId || raw.project_id || raw.projectId),
+    sourceMessageId: memoryContextText(
+      raw.sourceMessageId || raw.source_message_id || raw.sourceId),
+    proposedBy: memoryContextText(raw.proposedBy || raw.proposed_by),
+    createdAt: memoryContextText(raw.createdAt || raw.created_at),
+    _index: index
+  };
+}
+
+function memoryContextCandidateCompare(a: any, b: any) {
+  return (MEMORY_CONTEXT_KIND_ORDER[a.kind] - MEMORY_CONTEXT_KIND_ORDER[b.kind]) ||
+    (memoryContextCreatedMs(b) - memoryContextCreatedMs(a)) ||
+    String(a.id).localeCompare(String(b.id)) ||
+    (a._index - b._index);
+}
+
+function memoryContextDisplayCompare(a: any, b: any) {
+  return (MEMORY_CONTEXT_KIND_ORDER[a.kind] - MEMORY_CONTEXT_KIND_ORDER[b.kind]) ||
+    (memoryContextCreatedMs(a) - memoryContextCreatedMs(b)) ||
+    String(a.id).localeCompare(String(b.id)) ||
+    (a._index - b._index);
+}
+
+function memoryContextSourceLabel(item: any) {
+  if (item.sourceMessageId) return "المصدر: رسالة " + item.sourceMessageId;
+  if (item.id) return "المصدر: بند ذاكرة " + item.id;
+  return "المصدر: غير مذكور";
+}
+
+function memoryContextTruncationMarker(shownChars: any, totalChars: any) {
+  return " … [مقصوص عند حد السياق: عُرض " + shownChars +
+    " من " + totalChars + " حرفًا؛ النص الكامل في ذاكرة الغرفة]";
+}
+
+function memoryContextCutAtWord(body: any, targetChars: any) {
+  var target = Math.max(0, Math.floor(targetChars));
+  if (body.length <= target) return body;
+  var cut = body.slice(0, target);
+  var lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace >= Math.floor(target * 0.6)) cut = cut.slice(0, lastSpace);
+  return cut.replace(/[\s،؛:,.!?؟-]+$/g, "");
+}
+
+function memoryContextMakeEntry(item: any, maxItemChars: any) {
+  var total = item.body.length;
+  var shown = item.body;
+  var truncated = false;
+  if (total > maxItemChars) {
+    shown = memoryContextCutAtWord(item.body, maxItemChars);
+    truncated = true;
+  }
+  return {
+    item: item,
+    shownBody: shown,
+    shownChars: shown.length,
+    totalChars: total,
+    truncated: truncated
+  };
+}
+
+function memoryContextEntryLine(entry: any) {
+  var item = entry.item;
+  var body = entry.shownBody +
+    (entry.truncated
+      ? memoryContextTruncationMarker(entry.shownChars, entry.totalChars)
+      : "");
+  return "- [" + MEMORY_CONTEXT_KIND_LABELS[item.kind] + "] " + body +
+    " (" + memoryContextSourceLabel(item) + "؛ بند " + item.id + ")";
+}
+
+function memoryContextIdsPreview(entries: any) {
+  var ids = entries.slice(0, 10).map(function (e) {
+    return e.item ? e.item.id : e.id;
+  });
+  if (entries.length > ids.length) {
+    ids.push("و" + (entries.length - ids.length) + " أخرى");
+  }
+  return ids.join("، ");
+}
+
+function memoryContextOmittedCounts(omitted: any) {
+  var counts: Record<string, number> = { decision: 0, fact: 0, open_question: 0 };
+  omitted.forEach(function (entry) {
+    if (counts[entry.item.kind] != null) counts[entry.item.kind] += 1;
+  });
+  return counts;
+}
+
+function memoryContextRenderContext(state: any) {
+  if (!state.selected.length && !state.approvedCount) {
+    return state.includeEmptyNotice
+      ? "ذاكرة الغرفة المعتمدة: لا بنود معتمدة بعد. لا مقترحات غير معتمدة تدخل السياق."
+      : "";
+  }
+
+  var lines = [
+    "ذاكرة الغرفة المعتمدة فقط (اعتمدها Ali؛ لا مقترحات غير معتمدة، ولا ملخص تلقائي):"
+  ];
+  state.selected.slice().sort(function (a, b) {
+    return memoryContextDisplayCompare(a.item, b.item);
+  }).forEach(function (entry) {
+    lines.push(memoryContextEntryLine(entry));
+  });
+  if (!state.selected.length) {
+    lines.push("- لم يدخل أي بند معتمد لأن حد السياق أصغر من أن يحمل مقتطفًا أمينًا.");
+  }
+
+  var omitted = state.omitted;
+  var counts = memoryContextOmittedCounts(omitted);
+  var truncated = state.selected.filter(function (e) { return e.truncated; });
+  var notice = "حد سياق الذاكرة: " + state.maxChars +
+    " حرفًا كحد أقصى (~" + memoryContextEstimateTokens(state.maxChars) +
+    " رمز تقريبي).";
+  if (state.duplicates.length) {
+    notice += " حُذف تكرار معتمد: " + state.duplicates.length +
+      " بندًا (المعرفات: " + memoryContextIdsPreview(state.duplicates) + ").";
+  }
+  if (omitted.length) {
+    notice += " لم يدخل بسبب الحد: " +
+      MEMORY_CONTEXT_KIND_PLURALS.decision + " " + counts.decision + "، " +
+      MEMORY_CONTEXT_KIND_PLURALS.fact + " " + counts.fact + "، " +
+      MEMORY_CONTEXT_KIND_PLURALS.open_question + " " + counts.open_question +
+      " (المعرفات: " + memoryContextIdsPreview(omitted) + ").";
+  } else {
+    notice += " كل البنود المعتمدة غير المكررة دخلت.";
+  }
+  if (truncated.length) {
+    notice += " قُصّت بنود بعلامة صريحة: " +
+      memoryContextIdsPreview(truncated) +
+      "؛ لا تعامل المقتطف كأنه النص الكامل.";
+  }
+  lines.push(notice);
+  lines.push(
+    "القرارات والحقائق أعلاه محسومة: ابنِ عليها ولا تناقضها بصمت. " +
+    "الأسئلة المفتوحة غير محسومة وليست حقائق. غياب بند بسبب الحد " +
+    "لا يعني أنه أُلغي أو رُفض.");
+  return lines.join("\n");
+}
+
+function memoryContextPublicItem(entry: any) {
+  var item = entry.item;
+  return {
+    id: item.id,
+    kind: item.kind,
+    body: entry.shownBody,
+    status: "approved",
+    roomId: item.roomId || null,
+    sourceMessageId: item.sourceMessageId || null,
+    source_message_id: item.sourceMessageId || null,
+    proposedBy: item.proposedBy || null,
+    proposed_by: item.proposedBy || null,
+    createdAt: item.createdAt || null,
+    created_at: item.createdAt || null,
+    truncated: entry.truncated,
+    shownChars: entry.shownChars,
+    originalBodyChars: entry.totalChars
+  };
+}
+
+function memoryContextResolveBudget(options: any) {
+  var channel = memoryContextText(options.channel) || "default";
+  var preset = MEMORY_CONTEXT_CHANNEL_BUDGETS[channel] || MEMORY_CONTEXT_CHANNEL_BUDGETS.default;
+  var maxChars = Number(options.maxChars);
+  if (!Number.isFinite(maxChars) || maxChars <= 0) {
+    maxChars = preset.maxChars;
+  }
+  var maxApproxTokens = Number(options.maxApproxTokens);
+  if (Number.isFinite(maxApproxTokens) && maxApproxTokens > 0) {
+    maxChars = Math.min(
+      maxChars, Math.floor(maxApproxTokens * MEMORY_CONTEXT_CHARS_PER_TOKEN));
+  }
+  var maxItemChars = Number(options.maxItemChars);
+  if (!Number.isFinite(maxItemChars) || maxItemChars <= 0) {
+    maxItemChars = preset.maxItemChars;
+  }
+  return {
+    channel: MEMORY_CONTEXT_CHANNEL_BUDGETS[channel] ? channel : "default",
+    maxChars: Math.max(240, Math.floor(maxChars)),
+    maxItemChars: Math.max(80, Math.floor(maxItemChars))
+  };
+}
+
+export function selectRoomMemoryContext(items: any, options: any = {}) {
+  options = options || {};
+  var budget = memoryContextResolveBudget(options);
+  var rawItems = Array.isArray(items) ? items : [];
+  var approved: any[] = [];
+  var excludedCount = 0;
+
+  rawItems.forEach(function (raw, index) {
+    var item = memoryContextNormalizeItem(raw, index);
+    if (item.status !== "approved" ||
+        MEMORY_CONTEXT_KIND_ORDER[item.kind] == null || !item.body) {
+      excludedCount += 1;
+      return;
+    }
+    approved.push(item);
+  });
+
+  approved.sort(memoryContextCandidateCompare);
+
+  var seen: Record<string, string> = {};
+  var candidates: any[] = [];
+  var duplicates: any[] = [];
+  approved.forEach(function (item) {
+    var key = memoryContextNormalizeMemoryText(item.body);
+    if (key && seen[key]) {
+      duplicates.push({
+        item: item,
+        id: item.id,
+        kind: item.kind,
+        reason: "duplicate",
+        duplicateOf: seen[key]
+      });
+      return;
+    }
+    if (key) seen[key] = item.id;
+    candidates.push(item);
+  });
+
+  /* احجز مساحة الترويسة وإعلان الحد/الحذف/القص وقاعدة التعامل.
+   * الإعلان نفسه جزء من الحد، لا إضافة فوقه. */
+  var reserve = Math.min(620, Math.max(360, Math.floor(budget.maxChars * 0.22)));
+  var remaining = Math.max(0, budget.maxChars - reserve);
+  var selected: any[] = [];
+  var omitted: any[] = [];
+  var stopped = false;
+
+  candidates.forEach(function (item) {
+    if (stopped) {
+      omitted.push({ item: item, id: item.id, kind: item.kind, reason: "budget" });
+      return;
+    }
+    var entry = memoryContextMakeEntry(item, budget.maxItemChars);
+    var lineLength = memoryContextEntryLine(entry).length + 1;
+    if (lineLength <= remaining) {
+      selected.push(entry);
+      remaining -= lineLength;
+      return;
+    }
+
+    /* لا نتخطى بندًا أعلى أولوية لبند أصغر أقل أولوية. إن بقيت
+     * مساحة لمقتطف أمين، يدخل هذا البند مقصوصًا بعلامة، ثم يقف
+     * الاختيار وتُعلن بقية البنود محذوفة بسبب الحد. */
+    var overhead = memoryContextEntryLine({
+      item: item, shownBody: "", shownChars: 0,
+      totalChars: item.body.length, truncated: true
+    }).length + 1;
+    var excerptBudget = remaining - overhead;
+    if (excerptBudget >= MEMORY_CONTEXT_MIN_EXCERPT) {
+      var shown = memoryContextCutAtWord(item.body, excerptBudget);
+      if (shown.length >= MEMORY_CONTEXT_MIN_EXCERPT) {
+        selected.push({
+          item: item,
+          shownBody: shown,
+          shownChars: shown.length,
+          totalChars: item.body.length,
+          truncated: shown.length < item.body.length
+        });
+        remaining = 0;
+        stopped = true;
+        return;
+      }
+    }
+    omitted.push({ item: item, id: item.id, kind: item.kind, reason: "budget" });
+    stopped = true;
+  });
+
+  var state = {
+    selected: selected,
+    omitted: omitted,
+    duplicates: duplicates,
+    approvedCount: approved.length,
+    maxChars: budget.maxChars,
+    includeEmptyNotice: options.includeEmptyNotice === true
+  };
+  var rendered = memoryContextRenderContext(state);
+
+  /* ضمان صارم للحد حتى لو طال إعلان المعرفات: احذف من آخر
+   * الاختيار (الأقل أولوية، والأقدم داخل نوعه) وأعلنه محذوفًا. */
+  while (rendered.length > budget.maxChars && selected.length > 1) {
+    var dropped = selected.pop();
+    omitted.push({
+      item: dropped.item, id: dropped.item.id,
+      kind: dropped.item.kind, reason: "budget"
+    });
+    omitted.sort(function (a, b) {
+      return memoryContextCandidateCompare(a.item, b.item);
+    });
+    rendered = memoryContextRenderContext(state);
+  }
+  if (rendered.length > budget.maxChars && selected.length === 1) {
+    var only = selected[0];
+    var excess = rendered.length - budget.maxChars;
+    var target = Math.max(0, only.shownChars - excess - 24);
+    only.shownBody = memoryContextCutAtWord(only.item.body, target);
+    only.shownChars = only.shownBody.length;
+    only.truncated = only.shownChars < only.totalChars;
+    rendered = memoryContextRenderContext(state);
+    if (rendered.length > budget.maxChars) {
+      omitted.push({
+        item: only.item, id: only.item.id,
+        kind: only.item.kind, reason: "budget"
+      });
+      selected.length = 0;
+      rendered = memoryContextRenderContext(state);
+    }
+  }
+  if (rendered.length > budget.maxChars) {
+    /* حد متناهي الصغر: إعلان قصير فقط، بلا ادعاء إدخال ذاكرة. */
+    rendered = ("ذاكرة معتمدة موجودة لكن حد السياق " + budget.maxChars +
+      " حرفًا لا يحملها بأمانة؛ لم يدخل أي بند.").slice(0, budget.maxChars);
+  }
+
+  var truncated = selected.filter(function (e) { return e.truncated; })
+    .map(function (e) {
+      return {
+        id: e.item.id,
+        kind: e.item.kind,
+        shownChars: e.shownChars,
+        totalChars: e.totalChars
+      };
+    });
+
+  return {
+    text: rendered,
+    items: selected.slice().sort(function (a, b) {
+      return memoryContextDisplayCompare(a.item, b.item);
+    }).map(memoryContextPublicItem),
+    selectedIds: selected.map(function (e) { return e.item.id; }),
+    omitted: omitted.map(function (e) {
+      return { id: e.id, kind: e.kind, reason: e.reason };
+    }),
+    duplicates: duplicates.map(function (e) {
+      return {
+        id: e.id, kind: e.kind, reason: e.reason,
+        duplicateOf: e.duplicateOf
+      };
+    }),
+    truncated: truncated,
+    meta: {
+      channel: budget.channel,
+      maxChars: budget.maxChars,
+      maxItemChars: budget.maxItemChars,
+      usedChars: rendered.length,
+      approxTokens: memoryContextEstimateTokens(rendered.length),
+      maxApproxTokens: memoryContextEstimateTokens(budget.maxChars),
+      approvedCount: approved.length,
+      selectedCount: selected.length,
+      omittedCount: omitted.length,
+      duplicateCount: duplicates.length,
+      truncatedCount: truncated.length,
+      excludedNonApprovedOrInvalidCount: excludedCount,
+      omittedByKind: memoryContextOmittedCounts(omitted)
+    }
+  };
+}
+
+// --- نهاية سياق ذاكرة الغرفة المضغوط ---
 
 export function buildGeminiRequest(input: {
   roomName: string;
@@ -71,18 +503,13 @@ export function buildGeminiRequest(input: {
   roomRules?: string;
   recent: { senderName: string; body: string }[];
   // ذاكرة الغرفة المعتمدة من Ali وحده (قرار/حقيقة/سؤال مفتوح).
-  // المقترح غير المعتمد لا يصل هنا أصلًا.
-  roomMemory?: { kind: string; body: string }[];
+  // المحدد يرفض أي status غير approved، ويطبق حد قناة Gemini
+  // (4500 حرف شاملًا إعلان الحذف/القص) بأولوية قرار ثم حقيقة ثم سؤال.
+  roomMemory?: any[];
   aliMessage: string;
 }) {
-  const memory = (input.roomMemory || []).filter((m) => m && m.body);
-  const memoryBlock = memory.length
-    ? "ذاكرة الغرفة المعتمدة (اعتمدها Ali، وهي محسومة):\n" +
-      ["decision", "fact", "open_question"]
-        .flatMap((kind) => memory.filter((m) => m.kind === kind))
-        .map((m) => `- [${MEMORY_KIND_LABELS[m.kind] || m.kind}] ${String(m.body).slice(0, 500)}`)
-        .join("\n")
-    : "";
+  const memoryBlock = selectRoomMemoryContext(
+    input.roomMemory || [], { channel: "gemini" }).text;
   const context = [
     `الغرفة: ${input.roomName}`,
     input.roomDescription ? `وصف الغرفة: ${input.roomDescription}` : "",
@@ -267,21 +694,21 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
         .filter((r: any) => r.id !== mid)
         .reverse()
         .map((r: any) => ({ senderName: r.sender_name, body: r.body }));
-      // ذاكرة الغرفة المعتمدة: أحدث ٣٠ عنصرًا، الأقدم فالأحدث.
-      // قبل تشغيل room-memory.sql قد يغيب الجدول؛ عندها ذاكرة فارغة
-      // والرد يمشي عاديًا، فالنشر يسبق SQL بأمان.
-      let roomMemory: { kind: string; body: string }[] = [];
+      // ذاكرة الغرفة المعتمدة: نجلب حتى ٢٠٠ بند معتمد حتى لا تختفي
+      // قرارات أقدم خلف أحدث ٣٠، ثم المحدد وحده يفرض حد ٤٥٠٠ حرف
+      // لقناة Gemini ويعلن ما حذف أو قص. قبل room-memory.sql قد
+      // يغيب الجدول؛ عندها ذاكرة فارغة والرد يمشي عاديًا.
+      let roomMemory: any[] = [];
       try {
         const { data: memoryRows, error: memoryError } = await admin
           .from("room_memory")
-          .select("kind,body,created_at")
+          .select("id,kind,body,status,source_message_id,proposed_by,created_at")
           .eq("project_id", message.project_id)
           .eq("status", "approved")
           .order("created_at", { ascending: false })
-          .limit(30);
+          .limit(200);
         if (!memoryError && Array.isArray(memoryRows)) {
-          roomMemory = memoryRows.slice().reverse()
-            .map((r: any) => ({ kind: r.kind, body: r.body }));
+          roomMemory = memoryRows;
         }
       } catch {
         roomMemory = [];
