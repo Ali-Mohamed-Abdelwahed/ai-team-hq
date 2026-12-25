@@ -24,12 +24,22 @@ if ($LASTEXITCODE -ne 0) { throw "agy غير مسجل دخول. سجّل من ت
 
 $dir = Join-Path $env:LOCALAPPDATA "AI-Team-HQ"
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+$nodeCommand = Get-Command node.exe -ErrorAction SilentlyContinue
+$nodePath = if ($nodeCommand) { $nodeCommand.Source } else { "" }
 $config = [ordered]@{
   bridge_url = $BridgeUrl
   agy_path = $agy
   default_workspace = $Workspace
   workspaces = [ordered]@{ general = $Workspace }
   timeout_minutes = 10
+  # منفذ بطاقات المهام معطّل حتى يطبق Ali SQL وينشر الجسر ويختبر
+  # فولدر الاختبار ثم يفعّله صراحة في هذا الملف المحلي. غياب Node
+  # يعطّل منفذ المهام وحده ولا يكسر مسار المنشن الحالي.
+  task_executor_enabled = $false
+  node_path = $nodePath
+  task_lease_buffer_minutes = 5
+  max_snapshot_files = 2000
+  max_snapshot_bytes = 209715200
 }
 $configPath = Join-Path $dir "antigravity-watcher.json"
 [IO.File]::WriteAllText($configPath,
@@ -37,6 +47,10 @@ $configPath = Join-Path $dir "antigravity-watcher.json"
   [Text.UTF8Encoding]::new($false))
 Write-Host "اتكتبت الإعدادات: $configPath"
 Write-Host "فولدر العمل المعتمد حاليًا: $Workspace"
+Write-Host "منفذ بطاقات مهام Antigravity: معطّل افتراضيًا حتى SQL والجسر واختبار فولدر الاختبار."
+if (-not $nodePath) {
+  Write-Host "تنبيه: node.exe غير موجود في PATH؛ المنشن يعمل، ومنفذ المهام يبقى معطّلًا حتى ضبط node_path."
+}
 
 if ($GenerateSecret) {
   # المسار الأقوى ضد كتابة الحافظة فوق السر بالنسخ أو السكرينات:
