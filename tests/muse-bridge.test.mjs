@@ -914,7 +914,7 @@ function addRoomMemory(db) {
   ];
 }
 
-test("claim carries approved room memory oldest-first, proposed/other-room excluded", async () => {
+test("claim carries bounded approved room memory by priority, proposed/other-room excluded", async () => {
   const db = makeDb();
   addRoomMemory(db);
   const res = await handleRequest(req({ action: "claim" }, auth), deps(db));
@@ -922,6 +922,31 @@ test("claim carries approved room memory oldest-first, proposed/other-room exclu
   assert.equal(res.status, 200);
   assert.deepEqual(body.room_memory.map((m) => m.id), ["mem-1", "mem-2"]);
   assert.equal(body.room_memory[1].source_message_id, "msg-1");
+  assert.equal(body.room_memory_context.meta.channel, "muse");
+  assert.equal(body.room_memory_context.meta.maxChars, 6000);
+  assert.ok(body.room_memory_context.text.length <= 6000);
+  assert.match(body.room_memory_context.text, /ذاكرة الغرفة المعتمدة فقط/);
+  assert.doesNotMatch(body.room_memory_context.text, /مقترح لسه|قرار غرفة تانية/);
+});
+
+test("instinct claim memory context uses the 4500-char email budget", async () => {
+  const db = makeDb();
+  addInstinctDelivery(db);
+  db.room_memory = Array.from({ length: 30 }, (_, i) => ({
+    id: `mem-mail-${i}`, project_id: "general", kind: "fact",
+    body: `حقيقة بريد ${i} ` + "نص معتمد للسياق ".repeat(30),
+    source_message_id: null, status: "approved", proposed_by: "muse",
+    created_at: `2026-12-24T10:${String(i).padStart(2, "0")}:00.000Z`,
+  }));
+  const res = await handleRequest(
+    req({ action: "claim", seat_id: "instinct" }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.room_memory_context.meta.channel, "instinct");
+  assert.equal(body.room_memory_context.meta.maxChars, 4500);
+  assert.ok(body.room_memory_context.text.length <= 4500);
+  assert.ok(body.room_memory_context.meta.omittedCount > 0);
+  assert.match(body.room_memory_context.text, /لم يدخل بسبب الحد/);
 });
 
 test("claim succeeds with room_memory=[] before the SQL table exists", async () => {
@@ -930,6 +955,8 @@ test("claim succeeds with room_memory=[] before the SQL table exists", async () 
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.deepEqual(body.room_memory, []);
+  assert.equal(body.room_memory_context.text, "");
+  assert.equal(body.room_memory_context.meta.selectedCount, 0);
 });
 
 test("memory_propose inserts proposed, dedupes normalized Arabic, counts skipped", async () => {
@@ -982,16 +1009,19 @@ test("Gemini prompt includes approved memory grouped, with settled-decision rule
   const built = buildGeminiRequest({
     roomName: "المجلس العام", recent: [], aliMessage: "رأيك؟",
     roomMemory: [
-      { kind: "open_question", body: "سؤال مفتوح هنا" },
-      { kind: "decision", body: "قرار محسوم هنا" },
+      { id: "q1", kind: "open_question", body: "سؤال مفتوح هنا", status: "approved" },
+      { id: "d1", kind: "decision", body: "قرار محسوم هنا", status: "approved" },
+      { id: "p1", kind: "fact", body: "مقترح لا يدخل", status: "proposed" },
     ],
   });
   const text = built.contents[0].parts[0].text;
-  assert.ok(text.includes("ذاكرة الغرفة المعتمدة"));
+  assert.ok(text.includes("ذاكرة الغرفة المعتمدة فقط"));
   assert.ok(text.indexOf("قرار محسوم هنا") < text.indexOf("سؤال مفتوح هنا"));
+  assert.ok(!text.includes("مقترح لا يدخل"));
+  assert.ok(text.includes("حد سياق الذاكرة: 4500 حرفًا"));
   assert.ok(built.systemInstruction.parts[0].text.includes("ما تعيدش اقتراحها ولا تناقضها"));
   const bare = buildGeminiRequest({ roomName: "غرفة", recent: [], aliMessage: "سلام" });
-  assert.ok(!bare.contents[0].parts[0].text.includes("ذاكرة الغرفة المعتمدة"));
+  assert.ok(!bare.contents[0].parts[0].text.includes("ذاكرة الغرفة المعتمدة فقط"));
 });
 
 test("parseReportRequest accepts exact first line, rejects bad range/format", () => {
@@ -1267,12 +1297,50 @@ function installTaskRpc(db, options = {}) {
       db.task_evidence_events.push(event);
       return { data: clone(event), error: null };
     }
+    if (name === "next_hq_tasks_for_antigravity") {
+      const rows = db.tasks.filter((t) =>
+        t.assignee_seat_id === "antigravity" &&
+        t.scope_kind === "execution" &&
+        t.approval_status === "approved" &&
+        t.approved_scope_version === t.scope_version &&
+        !["منجزة", "مرفوضة"].includes(t.status) &&
+        !["pending", "go"].includes(t.review_status) &&
+        ["read", "edit"].includes(t.workspace_access) &&
+        t.reviewer_seat_id && t.reviewer_seat_id !== "antigravity" &&
+        (!t.claimed_by_seat_id || !t.claim_expires_at ||
+          Date.parse(t.claim_expires_at) <= NOW.getTime()))
+        .slice(0, args.p_limit || 5);
+      return { data: clone(rows), error: null };
+    }
     const index = db.tasks.findIndex((t) => t.id === args.p_task_id);
     if (index === -1) return { data: null, error: { message: "task_not_found" } };
     try {
       let next;
       const current = workflowTaskFromRow(db.tasks[index]);
-      if (name === "claim_hq_task") {
+      if (name === "claim_hq_task_for_antigravity") {
+        const row = db.tasks[index];
+        if (row.assignee_seat_id !== "antigravity") {
+          throw Object.assign(new Error("task_not_assigned_to_antigravity"),
+            { code: "task_not_assigned_to_antigravity" });
+        }
+        if (String(row.external_actions || "").trim()) {
+          throw Object.assign(new Error("antigravity_external_action_not_supported"),
+            { code: "antigravity_external_action_not_supported" });
+        }
+        if (args.p_expected_scope_version !== row.scope_version ||
+            args.p_expected_workspace_access !== row.workspace_access ||
+            args.p_expected_scope_files !== row.scope_files) {
+          throw Object.assign(new Error("antigravity_scope_changed"),
+            { code: "antigravity_scope_changed" });
+        }
+        if (String(args.p_expected_workspace_path).toLowerCase() !==
+            String(row.workspace_path).toLowerCase()) {
+          throw Object.assign(new Error("antigravity_workspace_mismatch"),
+            { code: "antigravity_workspace_mismatch" });
+        }
+        next = taskWorkflow.claimTask(
+          current, "antigravity", args.p_lease_seconds, NOW);
+      } else if (name === "claim_hq_task") {
         next = taskWorkflow.claimTask(
           current, args.p_seat_id, args.p_lease_seconds, NOW);
       } else if (name === "submit_hq_task_artifact") {
@@ -1308,7 +1376,7 @@ function bridgeExecutionTask({ approved = true } = {}) {
     scopeKind: "execution",
     workspacePath: "D:\\Ali Things\\antigravity-test",
     workspaceAccess: "edit",
-    scopeFiles: "index.html فقط",
+    scopeFiles: "index.html",
     externalActions: "",
     expectedResult: "بصمة نسخة وملخص",
   }, NOW.toISOString());
@@ -1316,6 +1384,16 @@ function bridgeExecutionTask({ approved = true } = {}) {
     ? taskWorkflow.decideApproval(pending, "approve_once", 1, "", NOW.toISOString())
     : pending;
 }
+
+const AG_PREFLIGHT = {
+  expected_scope_version: 1,
+  expected_workspace_path: "D:\\Ali Things\\antigravity-test",
+  expected_workspace_access: "edit",
+  expected_scope_files: "index.html",
+};
+const AG_ARTIFACT_REF = `antigravity:${TASK_ID}:scope1:claim1`;
+const AG_ARTIFACT_VERSION = `sha256:${"a".repeat(64)}`;
+const AG_OLD_ARTIFACT_VERSION = `sha256:${"b".repeat(64)}`;
 
 test("task_claim forces seat from matching secret and ignores executor claim", async () => {
   const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
@@ -1325,13 +1403,16 @@ test("task_claim forces seat from matching secret and ignores executor claim", a
   let res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
     executor_seat_id: "muse", lease_seconds: 1800,
+    antigravity_preflight: AG_PREFLIGHT,
   }, agAuth), deps(db));
   let body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.seat_id, "antigravity");
   assert.equal(body.task.claimed_by_seat_id, "antigravity");
   assert.equal(body.task.claim_version, 1);
-  assert.equal(db.rpcCalls[0].args.p_seat_id, "antigravity");
+  assert.equal(db.rpcCalls[0].name, "claim_hq_task_for_antigravity");
+  assert.equal(db.rpcCalls[0].args.p_expected_workspace_path,
+    AG_PREFLIGHT.expected_workspace_path);
   assert.equal(body.evidence_logged, true);
   assert.equal(body.evidence_event.action, "claim");
   assert.equal(body.evidence_event.outcome, "success");
@@ -1343,6 +1424,7 @@ test("task_claim forces seat from matching secret and ignores executor claim", a
   // سر Muse لا يفتح كرسي Antigravity، وسر Antigravity لا يفتح Muse.
   res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, auth), deps(db));
   assert.equal(res.status, 401);
   res = await handleRequest(req({
@@ -1359,6 +1441,7 @@ test("task_claim rejects unapproved execution and double claim", async () => {
   installTaskRpc(pendingDb);
   let res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, { "x-bridge-secret": AG_SECRET }), deps(pendingDb));
   assert.equal(res.status, 409);
   const pendingBody = await res.json();
@@ -1373,6 +1456,7 @@ test("task_claim rejects unapproved execution and double claim", async () => {
   installTaskRpc(db);
   res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, { "x-bridge-secret": AG_SECRET }), deps(db));
   assert.equal(res.status, 200);
   res = await handleRequest(req({
@@ -1395,13 +1479,16 @@ test("task submit and independent review bind exact artifact version", async () 
   const agAuth = { "x-bridge-secret": AG_SECRET };
   let res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, agAuth), deps(db));
   assert.equal(res.status, 200);
 
   // تسليم بنسخة قفل غلط يُرفض ويسجل رفضه قبل التسليم الصحيح.
   res = await handleRequest(req({
     action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
-    claim_version: 99, artifact_ref: "commit:abc", artifact_version: "abc123",
+    claim_version: 99,
+    artifact_ref: `antigravity:${TASK_ID}:scope1:claim99`,
+    artifact_version: AG_ARTIFACT_VERSION,
     result_summary: "محاولة مرفوضة لا تدخل ملخص الدليل",
   }, agAuth), deps(db));
   assert.equal(res.status, 409);
@@ -1412,7 +1499,7 @@ test("task submit and independent review bind exact artifact version", async () 
 
   res = await handleRequest(req({
     action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
-    claim_version: 1, artifact_ref: "commit:abc", artifact_version: "abc123",
+    claim_version: 1, artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
     result_summary: "تم داخل النطاق المعتمد فقط",
     executor_seat_id: "muse",
   }, agAuth), deps(db));
@@ -1424,7 +1511,7 @@ test("task submit and independent review bind exact artifact version", async () 
   res = await handleRequest(req({
     action: "task_review", seat_id: "antigravity", task_id: TASK_ID,
     reviewer_seat_id: "muse", decision: "go",
-    artifact_ref: "commit:abc", artifact_version: "abc123",
+    artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
   }, agAuth), deps(db));
   assert.equal(res.status, 409);
   const selfBody = await res.json();
@@ -1436,7 +1523,7 @@ test("task submit and independent review bind exact artifact version", async () 
   // مراجع تالت غير المحدد في البطاقة (muse) يُرفض ويسجل رفضه.
   res = await handleRequest(req({
     action: "task_review", seat_id: "instinct-2", task_id: TASK_ID,
-    decision: "go", artifact_ref: "commit:abc", artifact_version: "abc123",
+    decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
   }, auth), deps(db));
   assert.equal(res.status, 409);
   const thirdBody = await res.json();
@@ -1447,7 +1534,7 @@ test("task submit and independent review bind exact artifact version", async () 
   // GO على نسخة قديمة مرفوض.
   res = await handleRequest(req({
     action: "task_review", seat_id: "muse", task_id: TASK_ID,
-    decision: "go", artifact_ref: "commit:abc", artifact_version: "old999",
+    decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_OLD_ARTIFACT_VERSION,
   }, auth), deps(db));
   assert.equal(res.status, 409);
   const oldBody = await res.json();
@@ -1456,7 +1543,7 @@ test("task submit and independent review bind exact artifact version", async () 
 
   res = await handleRequest(req({
     action: "task_review", seat_id: "muse", task_id: TASK_ID,
-    decision: "go", artifact_ref: "commit:abc", artifact_version: "abc123",
+    decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
     note: "راجعت نفس النسخة",
   }, auth), deps(db));
   const body = await res.json();
@@ -1469,12 +1556,12 @@ test("task submit and independent review bind exact artifact version", async () 
     [e.actor_seat_id, e.action, e.outcome, e.error_code, e.artifact_version]),
   [
     ["antigravity", "claim", "success", "", ""],
-    ["antigravity", "submit", "rejected", "claim_version_mismatch", "abc123"],
-    ["antigravity", "submit", "success", "", "abc123"],
-    ["antigravity", "review", "rejected", "reviewer_is_executor", "abc123"],
-    ["instinct-2", "review", "rejected", "reviewer_mismatch", "abc123"],
-    ["muse", "review", "rejected", "review_artifact_version_mismatch", "old999"],
-    ["muse", "review", "success", "", "abc123"],
+    ["antigravity", "submit", "rejected", "claim_version_mismatch", AG_ARTIFACT_VERSION],
+    ["antigravity", "submit", "success", "", AG_ARTIFACT_VERSION],
+    ["antigravity", "review", "rejected", "reviewer_is_executor", AG_ARTIFACT_VERSION],
+    ["instinct-2", "review", "rejected", "reviewer_mismatch", AG_ARTIFACT_VERSION],
+    ["muse", "review", "rejected", "review_artifact_version_mismatch", AG_OLD_ARTIFACT_VERSION],
+    ["muse", "review", "success", "", AG_ARTIFACT_VERSION],
   ]);
   assert.ok(db.task_evidence_events.every((e) => e.occurred_at && e.scope_version === 1));
   assert.ok(db.task_evidence_events.every((e) =>
@@ -1489,6 +1576,7 @@ test("task actions report missing migration honestly as 503", async () => {
   });
   const res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, { "x-bridge-secret": AG_SECRET }), deps(db));
   const body = await res.json();
   assert.equal(res.status, 503);
@@ -1505,6 +1593,7 @@ test("evidence write failure warns without hiding original success or rejection"
 
   let res = await handleRequest(req({
     action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
   }, agAuth), deps(db));
   let body = await res.json();
   assert.equal(res.status, 200);
