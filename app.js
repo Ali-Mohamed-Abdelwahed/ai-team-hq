@@ -4851,6 +4851,7 @@
   });
 
   $("composerText").addEventListener("input", function () {
+    resizeComposerText();
     renderRecipientsPreview();
     updateMentionMenu();
   });
@@ -6214,6 +6215,55 @@
   $("sidebarToggleBtn").addEventListener("click", function () {
     setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
   });
+
+  // ---------- تكبير الشات على الهاتف v23 ----------
+  // حالة عرض محلية فقط: لا بيانات ولا غرفة ولا مسودة تتغير. نحفظ
+  // موضع الرسائل قبل تبديل class ونعيده بعد إعادة التخطيط؛ لو كان
+  // المستخدم قرب الأسفل نبقيه عند الأسفل.
+  function resizeComposerText() {
+    var input = $("composerText");
+    if (!input) return;
+    if (!window.matchMedia("(max-width:640px)").matches) {
+      input.style.height = "";
+      return;
+    }
+    var minHeight = document.body.classList.contains("chat-expanded") ? 40 : 44;
+    input.style.height = "auto";
+    input.style.height = Math.max(minHeight, Math.min(96, input.scrollHeight)) + "px";
+  }
+  function setChatExpanded(expanded, restoreScroll) {
+    var box = $("messages");
+    var previousTop = box ? box.scrollTop : 0;
+    var nearBottom = box
+      ? box.scrollHeight - box.scrollTop - box.clientHeight < 140
+      : false;
+    document.body.classList.toggle("chat-expanded", !!expanded);
+    var btn = $("chatExpandBtn");
+    if (btn) {
+      btn.setAttribute("aria-pressed", expanded ? "true" : "false");
+      btn.setAttribute("aria-label", expanded ? "تصغير الشات وإظهار الأشرطة" : "تكبير الشات");
+      btn.title = expanded ? "تصغير الشات وإظهار الأشرطة العلوية" : "تكبير الشات وإخفاء الأشرطة العلوية";
+      var icon = btn.querySelector("span[aria-hidden]");
+      if (icon) icon.textContent = expanded ? "⤢" : "⛶";
+    }
+    try { sessionStorage.setItem("hq-chat-expanded", expanded ? "1" : "0"); } catch (err) {}
+    resizeComposerText();
+    if (restoreScroll && box) {
+      window.requestAnimationFrame(function () {
+        box.scrollTop = nearBottom ? box.scrollHeight : previousTop;
+      });
+    }
+  }
+  try {
+    if (sessionStorage.getItem("hq-chat-expanded") === "1") {
+      setChatExpanded(true, false);
+    }
+  } catch (err) {}
+  $("chatExpandBtn").addEventListener("click", function () {
+    setChatExpanded(!document.body.classList.contains("chat-expanded"), true);
+  });
+  window.addEventListener("resize", resizeComposerText);
+  resizeComposerText();
   $("stopAgentsBtn").addEventListener("click", function () {
     store.stopAgentSessions(state.roomId).then(function (count) {
       $("recipientsPreview").textContent = count

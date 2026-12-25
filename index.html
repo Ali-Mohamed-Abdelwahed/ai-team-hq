@@ -48,12 +48,12 @@
   <div class="top-actions">
     <span class="mode-badge" id="modeBadge" hidden></span>
     <span class="user-email" id="userEmail" dir="ltr" hidden></span>
-    <button class="btn btn-ghost-light" id="searchBtn" type="button" aria-label="بحث في رسائل كل الغرف" title="بحث في رسائل كل الغرف (Ctrl+K)">بحث</button>
+    <button class="btn btn-ghost-light" id="searchBtn" type="button" aria-label="بحث في رسائل كل الغرف" title="بحث في رسائل كل الغرف (Ctrl+K)"><span class="label-full">بحث</span><span class="label-short" aria-hidden="true">🔍</span></button>
     <span class="pwa-status" id="pwaStatus" role="status" aria-live="polite" hidden></span>
     <button class="btn btn-ghost-light pwa-update-btn" id="pwaUpdateBtn" type="button" aria-label="تحديث جاهز، طبّقه" hidden><span class="label-full">تحديث جاهز — طبّقه</span><span class="label-short" aria-hidden="true">تحديث</span></button>
-    <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" aria-label="تثبيت المقر" hidden><span class="label-full">تثبيت المقر</span><span class="label-short" aria-hidden="true">تثبيت</span></button>
+    <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" aria-label="تثبيت المقر" hidden><span class="label-full">تثبيت المقر</span><span class="label-short" aria-hidden="true">⬇</span></button>
     <details class="top-more">
-      <summary class="btn btn-ghost-light" aria-label="أدوات إضافية">المزيد</summary>
+      <summary class="btn btn-ghost-light" aria-label="أدوات إضافية"><span class="label-full">المزيد</span><span class="label-short" aria-hidden="true">⋯</span></summary>
       <div class="top-more-menu">
         <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
         <button class="btn btn-ghost-light" id="shortcutsBtn" type="button" title="اختصارات لوحة المفاتيح (Ctrl+/)">⌨ اختصارات</button>
@@ -181,11 +181,11 @@
       <nav class="rooms-list" id="roomsList" aria-label="اختيار غرفة"></nav>
       <!-- أدوات مساندة في الشريط الجانبي: تفتح درجًا فوق الشات -->
   <nav class="support-tabs" role="tablist" aria-label="أقسام مساندة">
-    <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
-    <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام <span class="tab-badge" id="taskApprovalBadge" hidden></span></button>
-    <button type="button" role="tab" data-tab="memory" aria-selected="false">ذاكرة الغرفة <span class="tab-badge" id="memoryBadge" hidden></span></button>
-    <button type="button" role="tab" data-tab="responses" aria-selected="false">سجل الردود الخارجية <span class="tab-badge" id="pendingBadge" hidden></span></button>
-    <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
+    <button type="button" role="tab" data-tab="team" aria-selected="false" aria-label="الفريق">الفريق</button>
+    <button type="button" role="tab" data-tab="tasks" aria-selected="false" aria-label="المهام"><span class="label-full">المهام</span><span class="label-short" aria-hidden="true">مهام</span> <span class="tab-badge" id="taskApprovalBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="memory" aria-selected="false" aria-label="ذاكرة الغرفة"><span class="label-full">ذاكرة الغرفة</span><span class="label-short" aria-hidden="true">ذاكرة</span> <span class="tab-badge" id="memoryBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="responses" aria-selected="false" aria-label="سجل الردود الخارجية"><span class="label-full">سجل الردود الخارجية</span><span class="label-short" aria-hidden="true">ردود</span> <span class="tab-badge" id="pendingBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="log" aria-selected="false" aria-label="سجل القرارات"><span class="label-full">سجل القرارات</span><span class="label-short" aria-hidden="true">قرارات</span></button>
   </nav>
       <details class="add-room">
         <summary>+ غرفة مشروع جديدة</summary>
@@ -222,8 +222,9 @@
         </div>
         <span class="chat-head-actions">
           <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة، المعتمد المطبق 0، كل الملفات 0"><span class="room-files-icon" aria-hidden="true">📁</span><span class="label-full">ملفات الغرفة</span><span class="label-short" aria-hidden="true">ملفات</span><span class="room-files-count" id="roomFilesCount"><span class="room-files-count-label">معتمد</span><span class="room-files-count-number">0</span></span></button>
-          <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
-          <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
+          <button class="btn btn-ghost-light btn-small chat-expand-btn" id="chatExpandBtn" type="button" aria-pressed="false" aria-label="تكبير الشات" title="تكبير الشات وإخفاء الأشرطة العلوية"><span aria-hidden="true">⛶</span></button>
+          <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي"><span aria-hidden="true">⏹</span><span class="label-full"> وقف كلام الأعضاء</span></button>
+          <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button" aria-label="الكل يرد"><span class="label-full">الكل يرد</span><span class="label-short" aria-hidden="true">الكل</span></button>
         </span>
       </div>
 
@@ -260,7 +261,7 @@
               <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="اختر من تريد منشنه" hidden></div>
             </div>
             <div class="chat-attach-side">
-              <button class="btn btn-attach" id="chatAttachBtn" type="button" aria-label="إرفاق صورة أو فيديو أو ملف" title="إرفاق صورة/فيديو/ملف: حتى 3 مرفقات وإجمالي 25MB">📎<span>إرفاق</span></button>
+              <button class="btn btn-attach" id="chatAttachBtn" type="button" aria-label="إرفاق صورة أو فيديو أو ملف" title="إرفاق صورة/فيديو/ملف: حتى 3 مرفقات وإجمالي 25MB"><span aria-hidden="true">📎</span><span class="label-full">إرفاق</span></button>
               <span class="chat-attach-hint"><span class="label-full">الصق سكرين بـCtrl+V أو اسحب ملف هنا</span><span class="label-short" aria-hidden="true">حتى 3 مرفقات</span></span>
             </div>
             <input id="chatAttachFiles" type="file" class="sr-only" multiple
@@ -277,7 +278,7 @@
           </div>
           <p class="chat-attach-status" id="chatAttachStatus" role="status" aria-live="polite" hidden></p>
           <details class="visual-fallback" id="visualFallback">
-            <summary aria-label="رفع بصري احتياطي: Muse يرفع افتراضيًا، ورفع Ali fallback بعد 3 محاولات فاشلة موثقة"><span class="label-full">بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</span><span class="label-short" aria-hidden="true">بصري fallback</span></summary>
+            <summary aria-label="رفع بصري احتياطي: Muse يرفع افتراضيًا، ورفع Ali fallback بعد 3 محاولات فاشلة موثقة"><span class="label-full">بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</span><span class="label-short" aria-hidden="true">👁</span></summary>
             <div class="visual-fallback-body">
               <p class="visual-privacy-warning"><b>خصوصية:</b> لا ترفع بنفسك إلا لو Muse وثّق 3 محاولات مختلفة فشلت وطلب سكرينًا محدد الشاشة والـviewport والحالة. قبل الإرسال قص/اخفِ ما خارج نطاق المهمة وأي سر أو نافذة خاصة؛ أي شيء ظاهر في الصورة يصبح جزءًا من السجل.</p>
               <label>سجل محاولات Muse الفاشلة (سطر لكل محاولة: وقت ISO | الطريقة | السبب)
@@ -291,9 +292,9 @@
             </div>
           </details>
           <div class="composer-actions">
-            <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button" aria-label="حزمة تسليم من الرسالة"><span class="label-full">حزمة تسليم من الرسالة</span><span class="label-short" aria-hidden="true">حزمة</span></button>
-            <button class="btn btn-report" id="reportBtn" type="button" aria-label="طلب تقرير عن المحادثة السابقة" title="طلب تقرير عن المحادثة السابقة (Alt+T)"><span class="label-full">📋 طلب تقرير عن المحادثة السابقة</span><span class="label-short" aria-hidden="true">📋 تقرير</span></button>
-            <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
+            <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button" aria-label="حزمة تسليم من الرسالة"><span class="label-full">حزمة تسليم من الرسالة</span><span class="label-short" aria-hidden="true">📦</span></button>
+            <button class="btn btn-report" id="reportBtn" type="button" aria-label="طلب تقرير عن المحادثة السابقة" title="طلب تقرير عن المحادثة السابقة (Alt+T)"><span class="label-full">📋 طلب تقرير عن المحادثة السابقة</span><span class="label-short" aria-hidden="true">📋</span></button>
+            <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة"><span class="label-full">إرسال ➤</span><span class="label-short" aria-hidden="true">إرسال</span></button>
           </div>
         </form>
         <div class="packet-box" id="messagePacketBox" role="dialog" aria-modal="false" aria-labelledby="messagePacketTitle" hidden>
