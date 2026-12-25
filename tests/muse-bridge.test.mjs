@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import vm from "node:vm";
 import { handleRequest, parseReportRequest, normalizeMemoryBody } from "../supabase/functions/muse-bridge/index.ts";
 import { buildGeminiRequest } from "../supabase/functions/dispatch-gemini/index.ts";
@@ -60,6 +61,7 @@ class Query {
         ...clone(this.payload),
       };
       this.db[this.table].push(row);
+      if (this.db.onInsert) this.db.onInsert(this.table, row);
       return { data: [clone(row)], error: null };
     }
     const rows = this.matched();
@@ -122,7 +124,10 @@ function makeDb(overrides = {}) {
       created_at: "2026-12-24T11:30:00.000Z",
       updated_at: "2026-12-24T11:30:00.000Z",
     }],
+    agent_sessions: [],
+    tasks: [],
     onUpdate: null,
+    onInsert: null,
     ...overrides,
   };
   // واجهة from في supabase-js الحقيقية لا تعرض eq قبل select؛
@@ -1210,12 +1215,18 @@ function taskRowFromWorkflow(task) {
     claim_expires_at: task.claimExpiresAt,
     artifact_ref: task.artifactRef,
     artifact_version: task.artifactVersion,
+    artifact_digest: task.artifactDigest || "",
+    review_package_id: task.reviewPackageId || null,
+    review_package_digest: task.reviewPackageDigest || "",
     artifact_submitted_by_seat_id: task.artifactSubmittedBySeatId || null,
     artifact_submitted_at: task.artifactSubmittedAt,
     result_summary: task.resultSummary,
     review_status: task.reviewStatus,
     reviewed_artifact_ref: task.reviewedArtifactRef,
     reviewed_artifact_version: task.reviewedArtifactVersion,
+    reviewed_artifact_digest: task.reviewedArtifactDigest || "",
+    reviewed_package_id: task.reviewedPackageId || null,
+    reviewed_package_digest: task.reviewedPackageDigest || "",
     reviewed_by_seat_id: task.reviewedBySeatId || null,
     review_note: task.reviewNote,
     reviewed_at: task.reviewedAt,
@@ -1251,12 +1262,18 @@ function workflowTaskFromRow(row) {
     claimExpiresAt: row.claim_expires_at,
     artifactRef: row.artifact_ref,
     artifactVersion: row.artifact_version,
+    artifactDigest: row.artifact_digest || "",
+    reviewPackageId: row.review_package_id || "",
+    reviewPackageDigest: row.review_package_digest || "",
     artifactSubmittedBySeatId: row.artifact_submitted_by_seat_id || "",
     artifactSubmittedAt: row.artifact_submitted_at,
     resultSummary: row.result_summary,
     reviewStatus: row.review_status,
     reviewedArtifactRef: row.reviewed_artifact_ref,
     reviewedArtifactVersion: row.reviewed_artifact_version,
+    reviewedArtifactDigest: row.reviewed_artifact_digest || "",
+    reviewedPackageId: row.reviewed_package_id || "",
+    reviewedPackageDigest: row.reviewed_package_digest || "",
     reviewedBySeatId: row.reviewed_by_seat_id || "",
     reviewNote: row.review_note,
     reviewedAt: row.reviewed_at,
@@ -1291,6 +1308,9 @@ function installTaskRpc(db, options = {}) {
         claim_version: args.p_claim_version ?? (task ? task.claim_version : null),
         artifact_ref: args.p_artifact_ref || (task ? task.artifact_ref : "") || "",
         artifact_version: args.p_artifact_version || (task ? task.artifact_version : "") || "",
+        artifact_digest: args.p_artifact_digest || (task ? task.artifact_digest : "") || "",
+        package_id: args.p_package_id || null,
+        package_digest: args.p_package_digest || "",
         summary: args.p_summary || "",
         occurred_at: new Date(NOW.getTime() + db.evidenceSeq * 1000).toISOString(),
       };
@@ -1311,6 +1331,53 @@ function installTaskRpc(db, options = {}) {
           Date.parse(t.claim_expires_at) <= NOW.getTime()))
         .slice(0, args.p_limit || 5);
       return { data: clone(rows), error: null };
+    }
+    if (name === "register_hq_review_package") {
+      const task = db.tasks.find((t) => t.id === args.p_task_id);
+      if (!task) return { data: null, error: { message: "task_not_found" } };
+      const fail = (code) => ({ data: null, error: { message: code } });
+      if (!task.artifact_ref) return fail("artifact_missing");
+      if (!/^sha256:[0-9a-f]{64}$/.test(task.artifact_digest || "")) {
+        return fail("artifact_digest_required");
+      }
+      if (args.p_artifact_ref !== task.artifact_ref ||
+          args.p_artifact_version !== task.artifact_version) {
+        return fail("review_artifact_version_mismatch");
+      }
+      if (args.p_artifact_digest !== task.artifact_digest) {
+        return fail("artifact_digest_mismatch");
+      }
+      if (args.p_generating_seat_id === task.artifact_submitted_by_seat_id) {
+        return fail("review_package_generator_is_executor");
+      }
+      if (["go", "no_go"].includes(task.review_status)) {
+        return fail("review_already_decided");
+      }
+      const event = {
+        id: `evidence-${++db.evidenceSeq}`,
+        task_id: task.id,
+        attempted_task_id: task.id,
+        project_id: task.project_id,
+        actor_seat_id: args.p_generating_seat_id,
+        actor_label: args.p_generating_seat_id,
+        action: "review_package_generated",
+        outcome: "success",
+        error_code: "",
+        decision: "",
+        scope_version: task.scope_version,
+        claim_version: task.claim_version,
+        artifact_ref: task.artifact_ref,
+        artifact_version: task.artifact_version,
+        artifact_digest: task.artifact_digest,
+        package_id: `123e4567-e89b-42d3-a456-${String(db.evidenceSeq).padStart(12, "0")}`,
+        package_digest: args.p_package_digest,
+        summary: "سُجلت حزمة مراجعة ببصمة قانونية على artifact الحالي.",
+        occurred_at: new Date(NOW.getTime() + db.evidenceSeq * 1000).toISOString(),
+      };
+      db.task_evidence_events.push(event);
+      task.review_package_id = event.package_id;
+      task.review_package_digest = event.package_digest;
+      return { data: clone(event), error: null };
     }
     const index = db.tasks.findIndex((t) => t.id === args.p_task_id);
     if (index === -1) return { data: null, error: { message: "task_not_found" } };
@@ -1347,13 +1414,40 @@ function installTaskRpc(db, options = {}) {
         next = taskWorkflow.submitArtifact(current, args.p_seat_id, args.p_claim_version, {
           artifactRef: args.p_artifact_ref,
           artifactVersion: args.p_artifact_version,
+          artifactDigest: args.p_artifact_digest,
           resultSummary: args.p_result_summary,
         }, NOW);
       } else if (name === "review_hq_task") {
+        // محاكاة فحص SQL لحدث التسجيل: حزمة غير مسجلة أو بصمتها
+        // مختلفة أو سابقة لنسخة النطاق/التسليم تُرفض بأكوادها.
+        const row = db.tasks[index];
+        if (args.p_artifact_ref === row.artifact_ref &&
+            args.p_artifact_version === row.artifact_version &&
+            args.p_artifact_digest === row.artifact_digest) {
+          const pkg = db.task_evidence_events.find((e) =>
+            e.action === "review_package_generated" && e.outcome === "success" &&
+            e.package_id === args.p_package_id);
+          const pkgErr = (code) => Object.assign(new Error(code), { code });
+          if (!pkg || pkg.task_id !== row.id) throw pkgErr("review_package_not_registered");
+          if (pkg.package_digest !== args.p_package_digest) {
+            throw pkgErr("review_package_digest_mismatch");
+          }
+          if (pkg.artifact_ref !== row.artifact_ref ||
+              pkg.artifact_version !== row.artifact_version ||
+              pkg.artifact_digest !== row.artifact_digest ||
+              pkg.scope_version !== row.scope_version ||
+              (row.artifact_submitted_at &&
+               pkg.occurred_at < row.artifact_submitted_at)) {
+            throw pkgErr("review_package_stale");
+          }
+        }
         next = taskWorkflow.reviewArtifact(
           current, args.p_reviewer_seat_id, args.p_decision, {
             artifactRef: args.p_artifact_ref,
             artifactVersion: args.p_artifact_version,
+            artifactDigest: args.p_artifact_digest,
+            packageId: args.p_package_id,
+            packageDigest: args.p_package_digest,
           }, args.p_note, NOW);
       } else {
         return { data: null, error: { message: `function ${name} does not exist` } };
@@ -1506,12 +1600,34 @@ test("task submit and independent review bind exact artifact version", async () 
   assert.equal(res.status, 200);
   assert.equal(db.rpcCalls.filter((c) => c.name === "submit_hq_task_artifact").at(-1).args.p_seat_id,
     "antigravity");
+  // بصمة manifest Antigravity اعتُمدت بصمة محتوى حتى بلا حقل صريح.
+  assert.equal(db.tasks[0].artifact_digest, AG_ARTIFACT_VERSION);
+
+  // حزمة المراجعة تُولد وتُسجل من كرسي غير المنفذ قبل أي حكم.
+  const packetText = "حزمة أدلة خام\nartifact: " + AG_ARTIFACT_REF;
+  res = await handleRequest(req({
+    action: "review_package_generate", seat_id: "muse", task_id: TASK_ID,
+    packet_text: packetText,
+  }, auth), deps(db));
+  assert.equal(res.status, 200);
+  const pkg = await res.json();
+  assert.match(pkg.package_id, /^[0-9a-f-]{36}$/);
+  assert.match(pkg.package_digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(pkg.artifact_digest, AG_ARTIFACT_VERSION);
+  assert.equal(pkg.evidence_logged, true);
+  assert.match(pkg.registration_header, /package_id:/);
+  const reviewFields = {
+    artifact_digest: AG_ARTIFACT_VERSION,
+    package_id: pkg.package_id,
+    package_digest: pkg.package_digest,
+  };
 
   // المنفذ نفسه لا يراجع، حتى لو ادعى reviewer آخر في الجسم.
   res = await handleRequest(req({
     action: "task_review", seat_id: "antigravity", task_id: TASK_ID,
     reviewer_seat_id: "muse", decision: "go",
     artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
+    ...reviewFields,
   }, agAuth), deps(db));
   assert.equal(res.status, 409);
   const selfBody = await res.json();
@@ -1524,6 +1640,7 @@ test("task submit and independent review bind exact artifact version", async () 
   res = await handleRequest(req({
     action: "task_review", seat_id: "instinct-2", task_id: TASK_ID,
     decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
+    ...reviewFields,
   }, auth), deps(db));
   assert.equal(res.status, 409);
   const thirdBody = await res.json();
@@ -1535,6 +1652,7 @@ test("task submit and independent review bind exact artifact version", async () 
   res = await handleRequest(req({
     action: "task_review", seat_id: "muse", task_id: TASK_ID,
     decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_OLD_ARTIFACT_VERSION,
+    ...reviewFields,
   }, auth), deps(db));
   assert.equal(res.status, 409);
   const oldBody = await res.json();
@@ -1544,6 +1662,7 @@ test("task submit and independent review bind exact artifact version", async () 
   res = await handleRequest(req({
     action: "task_review", seat_id: "muse", task_id: TASK_ID,
     decision: "go", artifact_ref: AG_ARTIFACT_REF, artifact_version: AG_ARTIFACT_VERSION,
+    ...reviewFields, packet_text: packetText,
     note: "راجعت نفس النسخة",
   }, auth), deps(db));
   const body = await res.json();
@@ -1551,6 +1670,8 @@ test("task submit and independent review bind exact artifact version", async () 
   assert.equal(body.evidence_logged, true);
   assert.equal(body.task.review_status, "go");
   assert.equal(body.task.reviewed_by_seat_id, "muse");
+  assert.equal(body.task.reviewed_artifact_digest, AG_ARTIFACT_VERSION);
+  assert.equal(body.task.reviewed_package_id, pkg.package_id);
   assert.equal(body.task.status, "منجزة");
   assert.deepEqual(db.task_evidence_events.map((e) =>
     [e.actor_seat_id, e.action, e.outcome, e.error_code, e.artifact_version]),
@@ -1558,6 +1679,7 @@ test("task submit and independent review bind exact artifact version", async () 
     ["antigravity", "claim", "success", "", ""],
     ["antigravity", "submit", "rejected", "claim_version_mismatch", AG_ARTIFACT_VERSION],
     ["antigravity", "submit", "success", "", AG_ARTIFACT_VERSION],
+    ["muse", "review_package_generated", "success", "", AG_ARTIFACT_VERSION],
     ["antigravity", "review", "rejected", "reviewer_is_executor", AG_ARTIFACT_VERSION],
     ["instinct-2", "review", "rejected", "reviewer_mismatch", AG_ARTIFACT_VERSION],
     ["muse", "review", "rejected", "review_artifact_version_mismatch", AG_OLD_ARTIFACT_VERSION],
@@ -1566,6 +1688,135 @@ test("task submit and independent review bind exact artifact version", async () 
   assert.ok(db.task_evidence_events.every((e) => e.occurred_at && e.scope_version === 1));
   assert.ok(db.task_evidence_events.every((e) =>
     !e.summary.includes("محاولة مرفوضة") && !e.summary.includes("راجعت نفس النسخة")));
+});
+
+test("artifact digest and registered review package gate the review", async () => {
+  const agAuth = { "x-bridge-secret": AG_SECRET };
+  const db = makeDb({ tasks: [taskRowFromWorkflow(bridgeExecutionTask())] });
+  installTaskRpc(db);
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "antigravity", task_id: TASK_ID,
+    antigravity_preflight: AG_PREFLIGHT,
+  }, agAuth), deps(db));
+  assert.equal(res.status, 200);
+
+  // مانيفست مرسل بصمته المعلنة مختلفة عن المعاد حسابها قانونيًا.
+  res = await handleRequest(req({
+    action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
+    claim_version: 1, artifact_ref: AG_ARTIFACT_REF,
+    artifact_version: AG_ARTIFACT_VERSION,
+    artifact_digest: AG_ARTIFACT_VERSION,
+    artifact_manifest: { files: ["index.html"], task: TASK_ID },
+  }, agAuth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "artifact_digest_mismatch");
+  assert.equal(db.tasks[0].artifact_ref, "");
+
+  res = await handleRequest(req({
+    action: "task_submit", seat_id: "antigravity", task_id: TASK_ID,
+    claim_version: 1, artifact_ref: AG_ARTIFACT_REF,
+    artifact_version: AG_ARTIFACT_VERSION,
+  }, agAuth), deps(db));
+  assert.equal(res.status, 200);
+
+  // منفذ النتيجة لا يولد حزمة مراجعتها.
+  res = await handleRequest(req({
+    action: "review_package_generate", seat_id: "antigravity",
+    task_id: TASK_ID, packet_text: "حزمة المنفذ لنفسه",
+  }, agAuth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "review_package_generator_is_executor");
+
+  const packetText = "حزمة أدلة خام\r\nسطر ثانٍ\r\n";
+  res = await handleRequest(req({
+    action: "review_package_generate", seat_id: "muse", task_id: TASK_ID,
+    packet_text: packetText,
+  }, auth), deps(db));
+  assert.equal(res.status, 200);
+  const pkg = await res.json();
+  // البصمة على النص القانوني: LF موحدة وبلا سطر أخير زائد.
+  const expectedDigest = "sha256:" + createHash("sha256")
+    .update("حزمة أدلة خام\nسطر ثانٍ", "utf8").digest("hex");
+  assert.equal(pkg.package_digest, expectedDigest);
+
+  const baseReview = {
+    action: "task_review", seat_id: "muse", task_id: TASK_ID,
+    decision: "go", artifact_ref: AG_ARTIFACT_REF,
+    artifact_version: AG_ARTIFACT_VERSION,
+    artifact_digest: AG_ARTIFACT_VERSION,
+    package_id: pkg.package_id, package_digest: pkg.package_digest,
+  };
+  // حزمة غير مسجلة ولو شكلها سليم.
+  res = await handleRequest(req({
+    ...baseReview,
+    package_id: "123e4567-e89b-42d3-a456-426614174999",
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "review_package_not_registered");
+  // بصمة محتوى مرددة غلط.
+  res = await handleRequest(req({
+    ...baseReview, artifact_digest: AG_OLD_ARTIFACT_VERSION,
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "artifact_digest_mismatch");
+  // حزمة معدلة حرفًا واحدًا بعد التوليد.
+  res = await handleRequest(req({
+    ...baseReview, packet_text: packetText.replace("ثانٍ", "ثالث"),
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "review_package_digest_mismatch");
+  assert.equal(db.tasks[0].review_status, "pending");
+
+  // إعادة توليد النص نفسه: معرّف جديد، البصمة نفسها، وحدث ثانٍ.
+  res = await handleRequest(req({
+    action: "review_package_generate", seat_id: "muse", task_id: TASK_ID,
+    packet: { b: 1, a: { d: "x\r\ny", c: [2, 1] } },
+  }, auth), deps(db));
+  assert.equal(res.status, 200);
+  const pkg2 = await res.json();
+  assert.notEqual(pkg2.package_id, pkg.package_id);
+  assert.equal(pkg2.package_digest, "sha256:" + createHash("sha256")
+    .update('{"a":{"c":[2,1],"d":"x\\ny"},"b":1}', "utf8").digest("hex"));
+  assert.equal(db.task_evidence_events.filter((e) =>
+    e.action === "review_package_generated" && e.outcome === "success").length, 2);
+
+  // الحكم بالحزمة الأحدث المسجلة يمر، والقديمة المسجلة أيضًا
+  // كانت صالحة قبلها؛ بعد GO لا توليد جديد على مهمة محسومة.
+  res = await handleRequest(req({
+    ...baseReview, package_id: pkg2.package_id,
+    package_digest: pkg2.package_digest,
+  }, auth), deps(db));
+  assert.equal(res.status, 200);
+  assert.equal(db.tasks[0].status, "منجزة");
+  res = await handleRequest(req({
+    action: "review_package_generate", seat_id: "muse", task_id: TASK_ID,
+    packet_text: "حزمة بعد الحسم",
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "review_already_decided");
+});
+
+test("generic submit without content digest is rejected before state change", async () => {
+  const internal = taskWorkflow.prepareNewTask({
+    id: TASK_ID, roomId: "general", title: "بحث داخلي",
+    assignee: "muse", reviewerSeatId: "instinct", scopeKind: "internal",
+  }, NOW.toISOString());
+  const db = makeDb({ tasks: [taskRowFromWorkflow(internal)] });
+  installTaskRpc(db);
+  let res = await handleRequest(req({
+    action: "task_claim", seat_id: "muse", task_id: TASK_ID,
+  }, auth), deps(db));
+  assert.equal(res.status, 200);
+  res = await handleRequest(req({
+    action: "task_submit", seat_id: "muse", task_id: TASK_ID,
+    claim_version: 1, artifact_ref: "hq-report:internal",
+    artifact_version: "v1",
+  }, auth), deps(db));
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.equal(body.error, "artifact_digest_required");
+  assert.equal(body.evidence_event.error_code, "artifact_digest_required");
+  assert.equal(db.tasks[0].artifact_ref, "");
 });
 
 test("task actions report missing migration honestly as 503", async () => {
@@ -1614,4 +1865,641 @@ test("evidence write failure warns without hiding original success or rejection"
   assert.equal(body.evidence_warning, "evidence_log_failed");
   assert.equal(db.tasks[0].claim_version, 1);
   assert.equal(db.task_evidence_events.length, 0);
+});
+
+function simulateOriginateTrigger(db) {
+  const seats = {
+    gemini: { connection_status: "connected", adapter: "gemini-api" },
+    instinct: { connection_status: "connected", adapter: "email" },
+    "instinct-2": { connection_status: "connected", adapter: "email" },
+    antigravity: { connection_status: "connected", adapter: "file-bridge" },
+    chatgpt: { connection_status: "unconnected", adapter: "none" },
+    claude: { connection_status: "unconnected", adapter: "none" },
+  };
+  db.onInsert = (table, row) => {
+    if (table !== "messages" || row.sender_type !== "agent") return;
+    for (const seatId of new Set(row.recipients || [])) {
+      if (seatId === row.sender_seat_id || !seats[seatId]) continue;
+      db.message_deliveries.push({
+        id: `del-originate-${seatId}-${db.message_deliveries.length}`,
+        message_id: row.id,
+        seat_id: seatId,
+        status: seats[seatId].connection_status === "connected"
+          ? "pending" : "unconnected",
+        adapter: seats[seatId].adapter,
+        agent_session_id: row.agent_session_id || "session-new",
+        exchange_no: row.agent_exchange || 0,
+        attempts: 0,
+        created_at: NOW.toISOString(),
+        updated_at: NOW.toISOString(),
+      });
+    }
+  };
+}
+
+test("originate sends as Muse seat and deliveries only to mentioned seats", async () => {
+  const db = makeDb();
+  simulateOriginateTrigger(db);
+  const fetchCalls = [];
+  const res = await handleRequest(req({
+    action: "originate",
+    seat_id: "muse",
+    room_id: "general",
+    body: "@Gemini @instinct1 @Claude @Muse راجعوا الدمج، و@Gemini أكد الاستلام",
+    idempotency_key: "11111111-1111-4111-8111-111111111111",
+  }, auth), deps(db, {}, {
+    fetchFn: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return { status: 200 };
+    },
+  }));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.sender_seat_id, "muse");
+  assert.deepEqual(body.recipients, ["gemini", "instinct", "claude"]);
+  assert.deepEqual(body.mentions, ["Gemini", "instinct1", "Claude"]);
+  assert.equal(body.agent_exchange, 1);
+  assert.equal(body.gemini_dispatch, "requested");
+  assert.equal(fetchCalls.length, 1);
+  assert.match(fetchCalls[0].url, /\/functions\/v1\/dispatch-gemini$/);
+  assert.deepEqual(JSON.parse(fetchCalls[0].init.body),
+    { message_id: body.message_id });
+
+  const message = db.messages.find((m) => m.id === body.message_id);
+  assert.equal(message.sender_type, "agent");
+  assert.equal(message.sender_seat_id, "muse");
+  assert.equal(message.sender_name, "Muse");
+  assert.equal(message.routing_status, "رسالة بدأها Muse عبر الجسر");
+  assert.deepEqual(
+    body.deliveries.map((d) => [d.seat_id, d.status, d.adapter, d.exchange_no]),
+    [
+      ["claude", "unconnected", "none", 1],
+      ["gemini", "pending", "gemini-api", 1],
+      ["instinct", "pending", "email", 1],
+    ],
+  );
+  assert.equal(db.tasks.length, 0);
+});
+
+test("originate retry with same idempotency key does not duplicate or redispatch", async () => {
+  const db = makeDb();
+  simulateOriginateTrigger(db);
+  let fetches = 0;
+  const payload = {
+    action: "originate",
+    room_id: "general",
+    body: "@Gemini مراجعة واحدة",
+    idempotency_key: "22222222-2222-4222-8222-222222222222",
+  };
+  const extra = { fetchFn: async () => { fetches++; return { status: 200 }; } };
+  const first = await handleRequest(req(payload, auth), deps(db, {}, extra));
+  assert.equal(first.status, 200);
+  const second = await handleRequest(req(payload, auth), deps(db, {}, extra));
+  const secondBody = await second.json();
+  assert.equal(second.status, 200);
+  assert.equal(secondBody.already_originated, true);
+  assert.equal(secondBody.gemini_dispatch, "not_repeated");
+  assert.equal(
+    db.messages.filter((m) => m.id === payload.idempotency_key).length, 1);
+  assert.equal(fetches, 1);
+
+  const conflict = await handleRequest(req({
+    ...payload, body: "@Gemini نص مختلف بالمفتاح نفسه",
+  }, auth), deps(db, {}, extra));
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).error, "idempotency_conflict");
+  assert.equal(
+    db.messages.filter((m) => m.id === payload.idempotency_key).length, 1);
+});
+
+test("originate rejects Instinct and Antigravity seats even with their valid secrets", async () => {
+  for (const [seatId, headers] of [
+    ["instinct", auth],
+    ["instinct-2", auth],
+    ["antigravity", { "x-bridge-secret": AG_SECRET }],
+  ]) {
+    const db = makeDb();
+    const before = db.messages.length;
+    const res = await handleRequest(req({
+      action: "originate", seat_id: seatId, room_id: "general",
+      body: "@Gemini لا تبدأ باسمي",
+    }, headers), deps(db));
+    assert.equal(res.status, 403, seatId);
+    assert.equal((await res.json()).error, "originate_muse_only");
+    assert.equal(db.messages.length, before);
+  }
+  const db = makeDb();
+  const wrongFamily = await handleRequest(req({
+    action: "originate", seat_id: "antigravity", room_id: "general",
+    body: "@Gemini سر عائلة لا يفتح Antigravity",
+  }, auth), deps(db));
+  assert.equal(wrongFamily.status, 401);
+});
+
+test("originate rejects impersonation fields, bad room, empty and long body", async () => {
+  const cases = [
+    [{ sender_seat_id: "instinct" }, 400, "originate_sender_fields_forbidden"],
+    [{ sender_type: "ali", sender_name: "Ali" }, 400,
+      "originate_sender_fields_forbidden"],
+    [{ recipients: ["gemini"] }, 400, "originate_sender_fields_forbidden"],
+    [{ room_id: "missing-room" }, 404, "room_not_found"],
+    [{ body: "   " }, 400, "invalid_originate_body"],
+    [{ body: "x".repeat(8001) }, 400, "invalid_originate_body"],
+    [{ idempotency_key: "not-a-uuid" }, 400, "invalid_idempotency_key"],
+  ];
+  for (const [patch, status, error] of cases) {
+    const db = makeDb();
+    const before = db.messages.length;
+    const res = await handleRequest(req({
+      action: "originate", room_id: "general",
+      body: "@Gemini مراجعة", ...patch,
+    }, auth), deps(db));
+    assert.equal(res.status, status, error);
+    assert.equal((await res.json()).error, error);
+    assert.equal(db.messages.length, before);
+    assert.equal(db.tasks.length, 0);
+  }
+});
+
+test("originate without mentions is announcement only; rate limit and session cap hold", async () => {
+  const db = makeDb();
+  simulateOriginateTrigger(db);
+  let res = await handleRequest(req({
+    action: "originate", room_id: "general",
+    body: "إعلان من Muse بلا منشن، و@Muse لنفسي لا يوقظني",
+  }, auth), deps(db));
+  let body = await res.json();
+  assert.equal(res.status, 200);
+  assert.deepEqual(body.recipients, []);
+  assert.deepEqual(body.deliveries, []);
+  assert.equal(body.agent_exchange, 0);
+  assert.equal(body.gemini_dispatch, "not_mentioned");
+
+  for (let i = 0; i < 4; i++) {
+    db.messages.push({
+      id: `originated-${i}`, project_id: "general", sender_type: "agent",
+      sender_seat_id: "muse", sender_name: "Muse", body: `بدء ${i}`,
+      recipients: [], mentions: [],
+      routing_status: "رسالة بدأها Muse عبر الجسر",
+      created_at: "2026-12-24T11:59:30.000Z",
+    });
+  }
+  res = await handleRequest(req({
+    action: "originate", room_id: "general", body: "رسالة سادسة في الدقيقة",
+  }, auth), deps(db));
+  assert.equal(res.status, 429);
+  assert.equal((await res.json()).error, "originate_rate_limited");
+
+  const capped = makeDb({
+    agent_sessions: [{
+      id: "session-capped", project_id: "general", status: "active",
+      exchange_count: 11, created_at: "2026-12-24T11:00:00.000Z",
+    }],
+  });
+  simulateOriginateTrigger(capped);
+  const before = capped.messages.length;
+  res = await handleRequest(req({
+    action: "originate", room_id: "general",
+    body: "@Gemini دي هتبلغ سقف الجلسة",
+  }, auth), deps(capped));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "originate_exchange_cap");
+  assert.equal(capped.messages.length, before);
+
+  const joined = makeDb({
+    agent_sessions: [{
+      id: "session-active", project_id: "general", status: "active",
+      exchange_count: 3, created_at: "2026-12-24T11:00:00.000Z",
+    }],
+  });
+  simulateOriginateTrigger(joined);
+  res = await handleRequest(req({
+    action: "originate", room_id: "general",
+    body: "@instinct2 كمل داخل الجلسة نفسها",
+  }, auth), deps(joined));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.agent_session_id, "session-active");
+  assert.equal(body.agent_exchange, 4);
+  assert.deepEqual(body.deliveries.map((d) => d.exchange_no), [4]);
+});
+
+test("originate delivery trigger contract stays in schema", () => {
+  const schema = readFileSync("supabase/schema.sql", "utf8");
+  assert.match(schema, /when \(new\.sender_type in \('ali','agent'\)\)/);
+  assert.match(schema, /r is distinct from new\.sender_seat_id/);
+  assert.match(schema,
+    /connection_status = 'connected' then 'pending' else 'unconnected'/);
+  assert.match(schema, /new\.agent_exchange >= 12/);
+});
+
+function distributionTaskPayload(patch = {}) {
+  return {
+    project_id: "general",
+    title: "مراجعة ذاكرة الغرفة المضغوطة",
+    goal: "تدقيق حدود سياق ذاكرة الغرفة قبل القبول الحي",
+    why_now: "الدمج منشور والذاكرة تحتاج قبولًا مستقلًا الآن",
+    description: "راجع التصميم ومعايير القبول داخل المقر فقط، واكتب ثغرات محددة واختبارًا لكل ثغرة دون أي وصول لملفات أو نظام خارجي.",
+    acceptance_criteria: "1) تقرير يسمي 3 ثغرات أو ينفيها بدليل\n2) اختبار قبول قابل للتنفيذ لكل ثغرة\n3) صفر ادعاء فحص كود لم يُعرض",
+    scope_kind: "internal",
+    workspace_path: "",
+    workspace_access: "none",
+    scope_files: "",
+    scope_boundaries: "داخل غرفة المجلس العام فقط: نقاش ومراجعة تصميم ومعايير قبول، بلا فولدر وبلا ملفات وبلا إرسال أو نشر أو حسابات.",
+    external_action_mode: "none",
+    external_actions: "",
+    expected_result: "تقرير مراجعة داخل المقر بثغرات واختبارات قبول محددة",
+    artifact_plan: "artifact مرجع hq-review:memory-context ونسخة v1 أو بصمة SHA-256 لنص التقرير",
+    executor_seat_id: "gemini",
+    reviewer_seat_id: "instinct",
+    risks: "خطر ادعاء فحص كود غير معروض أو فقدان شرط مهم عند قص الذاكرة",
+    permissions_needed: "لا صلاحيات إضافية؛ قراءة رسالة المهمة والرد داخل المقر فقط",
+    cost_estimate: "صفر، لا تكلفة",
+    time_estimate: "30 دقيقة",
+    dependencies: "رسالة التوزيع وبطاقة المهمة داخل المقر",
+    evidence_sources: "دليل خام من بطاقة المهمة ورسالة التوزيع ورد المنفذ ومراجعة المستقل",
+    unknowns: "لم يُثبت بعد سلوك القص مع بنود حقيقية طويلة في القبول الحي",
+    stop_conditions: "توقف وارجع إلى Muse الرئيس إن احتجت ملفًا أو فعلًا خارجيًا أو توسيع نطاق؛ لا تكمل خارج الحدود",
+    evidence_required: "تقرير بمرجع ونسخة، واختبارات قبول، وتصريح بما لم يُفحص",
+    due_at: "2026-12-26T12:00:00.000Z",
+    suggested_lease_seconds: 1800,
+    no_allow_always_ack: true,
+    ...patch,
+  };
+}
+function distributionDb() {
+  const db = makeDb({
+    seats: [
+      { id: "muse", connection_status: "connected", enabled: true },
+      { id: "gemini", connection_status: "connected", enabled: true },
+      { id: "instinct", connection_status: "connected", enabled: true },
+      { id: "instinct-2", connection_status: "connected", enabled: true },
+      { id: "antigravity", connection_status: "connected", enabled: true },
+      { id: "claude", connection_status: "waiting", enabled: true },
+    ],
+    task_proposals: [],
+    task_proposal_evidence_events: [],
+    task_evidence_events: [],
+  });
+  simulateOriginateTrigger(db);
+  db.client.rpc = async (name, args) => {
+    if (name === "distribute_hq_internal_task") {
+      if (args.p_distributed_by_seat_id !== "muse") {
+        return { data: null, error: { message: "distribute_muse_only" } };
+      }
+      let task = db.tasks.find((item) =>
+        item.distribution_client_request_id === args.p_client_request_id);
+      if (!task) {
+        task = {
+          id: `33333333-3333-4333-8333-${String(db.tasks.length + 1).padStart(12, "0")}`,
+          project_id: args.p_project_id,
+          title: args.p_title,
+          description: args.p_description,
+          acceptance_criteria: args.p_acceptance_criteria,
+          status: "مسندة",
+          assignee_seat_id: args.p_executor_seat_id,
+          reviewer_seat_id: args.p_reviewer_seat_id,
+          scope_kind: "internal", workspace_path: "",
+          workspace_access: "none", scope_files: "",
+          external_actions: "", expected_result: args.p_expected_result,
+          scope_version: 1, approval_status: "not_required",
+          approved_scope_version: null, claimed_by_seat_id: null,
+          claim_version: 0, artifact_ref: "", artifact_version: "",
+          review_status: "not_started", reviewed_artifact_ref: "",
+          reviewed_artifact_version: "", reviewed_by_seat_id: null,
+          created_by_seat_id: "muse", distributed_by_seat_id: "muse",
+          distribution_kind: "president_internal",
+          distribution_client_request_id: args.p_client_request_id,
+          due_at: args.p_due_at,
+          suggested_lease_seconds: args.p_suggested_lease_seconds,
+          stop_conditions: args.p_stop_conditions,
+          evidence_required: args.p_evidence_required,
+          cancelled_at: null, cancellation_reason: "",
+        };
+        db.tasks.push(task);
+        db.task_evidence_events.push({
+          task_id: task.id, actor_seat_id: "muse", action: "distribute",
+          outcome: "success", scope_version: 1,
+        });
+      }
+      return { data: structuredClone(task), error: null };
+    }
+    if (name === "update_hq_president_task_scope") {
+      const task = db.tasks.find((item) => item.id === args.p_task_id);
+      if (!task) return { data: null, error: { message: "task_not_found" } };
+      if (args.p_expected_scope_version !== task.scope_version) {
+        return { data: null, error: { message: "scope_version_mismatch" } };
+      }
+      task.title = args.p_title;
+      task.assignee_seat_id = args.p_executor_seat_id;
+      task.reviewer_seat_id = args.p_reviewer_seat_id;
+      task.scope_version += 1;
+      task.approval_status = "not_required";
+      task.approved_scope_version = null;
+      task.claimed_by_seat_id = null;
+      task.review_status = task.artifact_ref ? "pending" : "not_started";
+      task.reviewed_artifact_ref = "";
+      task.reviewed_artifact_version = "";
+      task.reviewed_by_seat_id = null;
+      task.status = "مسندة";
+      db.task_evidence_events.push({
+        task_id: task.id, actor_seat_id: "muse", action: "scope",
+        outcome: "success", scope_version: task.scope_version,
+      });
+      return { data: structuredClone(task), error: null };
+    }
+    if (name === "reassign_hq_president_task" ||
+        name === "cancel_hq_president_task") {
+      const task = db.tasks.find((item) => item.id === args.p_task_id);
+      if (!task) return { data: null, error: { message: "task_not_found" } };
+      if (args.p_expected_scope_version !== task.scope_version) {
+        return { data: null, error: { message: "scope_version_mismatch" } };
+      }
+      if (task.claimed_by_seat_id || task.artifact_ref) {
+        return { data: null, error: { message: name.startsWith("cancel")
+          ? "distribution_cancel_after_claim_forbidden"
+          : "distribution_reassign_after_claim_forbidden" } };
+      }
+      if (name === "reassign_hq_president_task") {
+        task.assignee_seat_id = args.p_executor_seat_id;
+        task.reviewer_seat_id = args.p_reviewer_seat_id;
+        task.scope_version += 1;
+        task.status = "مسندة";
+        db.task_evidence_events.push({
+          task_id: task.id, actor_seat_id: "muse", action: "reassign",
+          outcome: "success", scope_version: task.scope_version,
+        });
+      } else if (!task.cancelled_at) {
+        task.status = "ملغاة";
+        task.cancelled_at = NOW.toISOString();
+        task.cancellation_reason = args.p_reason;
+        db.task_evidence_events.push({
+          task_id: task.id, actor_seat_id: "muse", action: "cancel",
+          outcome: "success", scope_version: task.scope_version,
+        });
+      }
+      return { data: structuredClone(task), error: null };
+    }
+    if (name === "create_hq_task_proposal") {
+      let proposal = db.task_proposals.find((item) =>
+        item.client_request_id === args.p_client_request_id);
+      if (!proposal) {
+        const gate = ["muse", "instinct", "instinct-2", "antigravity"]
+          .find((id) => ![args.p_proposer_seat_id,
+            args.p_executor_seat_id, args.p_reviewer_seat_id].includes(id));
+        proposal = {
+          id: "44444444-4444-4444-8444-444444444444",
+          client_request_id: args.p_client_request_id,
+          project_id: args.p_project_id,
+          proposer_seat_id: args.p_proposer_seat_id,
+          title: args.p_title,
+          scope_kind: args.p_scope_kind,
+          workspace_path: args.p_workspace_path,
+          workspace_access: args.p_workspace_access,
+          scope_files: args.p_scope_files,
+          external_actions: args.p_external_actions,
+          executor_seat_id: args.p_executor_seat_id,
+          reviewer_seat_id: args.p_reviewer_seat_id,
+          gate_reviewer_seat_id: gate,
+          status: "awaiting_president",
+          proposal_version: 1,
+          content_hash: "a".repeat(64),
+          converted_task_id: null,
+        };
+        db.task_proposals.push(proposal);
+        for (const action of ["automated_validation", "create"]) {
+          db.task_proposal_evidence_events.push({
+            id: `proposal-evidence-${action}`,
+            proposal_id: proposal.id, action, outcome: "success",
+            error_code: "", decision: "", proposal_version: 1,
+            content_hash: proposal.content_hash,
+            occurred_at: NOW.toISOString(),
+          });
+        }
+      }
+      return { data: structuredClone(proposal), error: null };
+    }
+    return { data: null, error: { message: `${name} does not exist` } };
+  };
+  return db;
+}
+
+test("president distributes internal task as Muse and notifies executor and reviewer", async () => {
+  const db = distributionDb();
+  const fetchCalls = [];
+  const payload = {
+    action: "distribute_internal", seat_id: "muse",
+    client_request_id: "distribute-memory-review-1",
+    task: distributionTaskPayload(),
+  };
+  const extra = { fetchFn: async (url, init) => {
+    fetchCalls.push({ url, init }); return { status: 200 };
+  } };
+  let res = await handleRequest(req(payload, auth), deps(db, {}, extra));
+  let body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.task.created_by_seat_id, "muse");
+  assert.equal(body.task.distributed_by_seat_id, "muse");
+  assert.equal(body.task.distribution_kind, "president_internal");
+  assert.equal(body.task.approval_status, "not_required");
+  assert.equal(body.task.scope_kind, "internal");
+  assert.deepEqual(body.notification.recipients, ["gemini", "instinct"]);
+  assert.deepEqual(
+    body.notification.deliveries.map((d) => [d.seat_id, d.status]),
+    [["gemini", "pending"], ["instinct", "pending"]]);
+  const note = db.messages.find((m) => m.id === body.notification.message_id);
+  assert.equal(note.sender_type, "agent");
+  assert.equal(note.sender_seat_id, "muse");
+  assert.equal(note.sender_name, "Muse");
+  assert.match(note.body, /معرف المهمة: 33333333/);
+  assert.match(note.body, /لا فولدر ولا ملفات/);
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(db.task_evidence_events.map((e) => e.action),
+    ["distribute"]);
+
+  res = await handleRequest(req(payload, auth), deps(db, {}, extra));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(db.tasks.length, 1);
+  assert.equal(body.notification.already_notified, true);
+  assert.equal(fetchCalls.length, 1);
+});
+
+test("president execution distribution stays deputy-gated proposal, not claimable task", async () => {
+  const db = distributionDb();
+  const task = distributionTaskPayload({
+    title: "تعديل ملف واجهة المقر التجريبي",
+    goal: "تنفيذ تعديل محدد في فولدر تجريبي بعد اعتماد Ali فقط",
+    description: "عدّل index.html في الفولدر التجريبي فقط بعد اعتماد Ali، وارفع بصمة manifest واختبارات قبل أي مراجعة مستقلة.",
+    scope_kind: "execution",
+    workspace_path: "D:\\Ali Things\\antigravity-test",
+    workspace_access: "edit",
+    scope_files: "index.html",
+    scope_boundaries: "index.html وحده داخل الفولدر التجريبي، بلا حذف وبلا أوامر وبلا فعل خارجي",
+    external_action_mode: "none",
+    external_actions: "",
+    executor_seat_id: "antigravity",
+    reviewer_seat_id: "instinct-2",
+    permissions_needed: "اعتماد Ali مرة واحدة لهذا النطاق والنسخة، وفولدر الجهاز المعتمد نفسه",
+  });
+  const res = await handleRequest(req({
+    action: "distribute_execution_proposal", seat_id: "muse",
+    client_request_id: "distribute-execution-proposal-1", task,
+  }, auth), deps(db));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.proposal.proposer_seat_id, "muse");
+  assert.equal(body.proposal.gate_reviewer_seat_id, "instinct");
+  assert.notEqual(body.proposal.gate_reviewer_seat_id, "muse");
+  assert.equal(body.proposal.status, "awaiting_president");
+  assert.equal(body.proposal.converted_task_id, null);
+  assert.equal(db.tasks.length, 0);
+  assert.deepEqual(body.notification.recipients,
+    ["instinct", "antigravity", "instinct-2"]);
+  const note = db.messages.find((m) => m.id === body.notification.message_id);
+  assert.equal(note.sender_seat_id, "muse");
+  assert.match(note.body, /غير قابل للاستلام/);
+  assert.match(note.body, /لا أعتمد توزيعي التنفيذي بنفسي/);
+  assert.match(body.rule, /Muse cannot approve/);
+});
+
+test("president distribution rejects incomplete, self-review, unconnected, placeholder, and other seats", async () => {
+  const cases = [
+    [distributionTaskPayload({ scope_boundaries: "داخلي" }),
+      "distribution_scope_incomplete"],
+    [distributionTaskPayload({ reviewer_seat_id: "gemini" }),
+      "proposal_reviewer_is_executor"],
+    [distributionTaskPayload({ reviewer_seat_id: "claude" }),
+      "distribution_seat_not_connected"],
+    [distributionTaskPayload({ goal: "هدف TODO لاحقًا بلا تحديد كافٍ هنا" }),
+      "proposal_goal_why_now_invalid"],
+    [distributionTaskPayload({
+      scope_kind: "execution", workspace_path: "D:\\x",
+      workspace_access: "edit", scope_files: "index.html",
+    }), "distribution_internal_scope_only"],
+  ];
+  for (const [task, error] of cases) {
+    const db = distributionDb();
+    const res = await handleRequest(req({
+      action: "distribute_internal", seat_id: "muse",
+      client_request_id: "distribute-invalid-case", task,
+    }, auth), deps(db));
+    assert.equal((await res.json()).error, error);
+    assert.equal(db.tasks.length, 0);
+  }
+  for (const [seatId, headers] of [
+    ["instinct", auth],
+    ["instinct-2", auth],
+    ["antigravity", { "x-bridge-secret": AG_SECRET }],
+  ]) {
+    const db = distributionDb();
+    const res = await handleRequest(req({
+      action: "distribute_internal", seat_id: seatId,
+      client_request_id: "distribute-wrong-seat",
+      task: distributionTaskPayload(),
+    }, headers), deps(db));
+    assert.equal(res.status, 403, seatId);
+    assert.equal((await res.json()).error, "distribute_muse_only");
+    assert.equal(db.tasks.length, 0);
+  }
+});
+
+test("president scope edit invalidates GO and claim; reassign and cancel only before claim", async () => {
+  const db = distributionDb();
+  const extra = { fetchFn: async () => ({ status: 200 }) };
+  let res = await handleRequest(req({
+    action: "distribute_internal", seat_id: "muse",
+    client_request_id: "distribute-scope-edit-1",
+    task: distributionTaskPayload(),
+  }, auth), deps(db, {}, extra));
+  let body = await res.json();
+  const taskId = body.task.id;
+  Object.assign(db.tasks[0], {
+    claimed_by_seat_id: "gemini", claim_version: 1,
+    artifact_ref: "hq-review:memory-context", artifact_version: "v1",
+    review_status: "go",
+    reviewed_artifact_ref: "hq-review:memory-context",
+    reviewed_artifact_version: "v1", reviewed_by_seat_id: "instinct",
+  });
+  res = await handleRequest(req({
+    action: "distribute_update_scope", seat_id: "muse",
+    task_id: taskId, expected_scope_version: 1,
+    task: distributionTaskPayload({
+      scope_boundaries: "داخل المجلس العام فقط مع تركيز أضيق على قص الذاكرة وحدود القنوات، بلا ملفات أو فعل خارجي إطلاقًا",
+    }),
+  }, auth), deps(db, {}, extra));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.task.scope_version, 2);
+  assert.equal(body.task.claimed_by_seat_id, null);
+  assert.equal(body.task.review_status, "pending");
+  assert.equal(body.task.reviewed_artifact_version, "");
+  assert.equal(body.task.reviewed_by_seat_id, null);
+
+  // مهمة ثانية لم تُستلم بعد: إعادة الإسناد والإلغاء قبل الاستلام فقط.
+  res = await handleRequest(req({
+    action: "distribute_internal", seat_id: "muse",
+    client_request_id: "distribute-reassign-cancel-1",
+    task: distributionTaskPayload({
+      executor_seat_id: "instinct", reviewer_seat_id: "instinct-2",
+    }),
+  }, auth), deps(db, {}, extra));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  const secondTaskId = body.task.id;
+  const secondTask = db.tasks.find((item) => item.id === secondTaskId);
+  res = await handleRequest(req({
+    action: "distribute_reassign", seat_id: "muse",
+    task_id: secondTaskId,
+    expected_scope_version: 1, executor_seat_id: "instinct-2",
+    reviewer_seat_id: "gemini",
+    reason: "Instinct ١ مشغول بمراجعة أخرى والمنفذ الجديد متاح الآن",
+  }, auth), deps(db, {}, extra));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.task.scope_version, 2);
+  assert.equal(body.task.assignee_seat_id, "instinct-2");
+
+  secondTask.claimed_by_seat_id = "instinct-2";
+  res = await handleRequest(req({
+    action: "distribute_cancel", seat_id: "muse", task_id: secondTaskId,
+    expected_scope_version: 2,
+    reason: "محاولة إلغاء بعد الاستلام يجب أن تُرفض",
+  }, auth), deps(db, {}, extra));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error,
+    "distribution_cancel_after_claim_forbidden");
+
+  secondTask.claimed_by_seat_id = null;
+  res = await handleRequest(req({
+    action: "distribute_cancel", seat_id: "muse", task_id: secondTaskId,
+    expected_scope_version: 2,
+    reason: "تغيرت أولوية Ali قبل أن يبدأ المنفذ العمل",
+  }, auth), deps(db, {}, extra));
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.task.status, "ملغاة");
+  assert.ok(body.task.cancelled_at);
+  assert.deepEqual(db.task_evidence_events.map((e) => e.action),
+    ["distribute", "scope", "distribute", "reassign", "cancel"]);
+});
+
+test("president distribution SQL is service-only and preserves Ali approval gate", () => {
+  const sql = readFileSync(
+    "supabase/president-task-distribution.sql", "utf8");
+  const schema = readFileSync("supabase/schema.sql", "utf8");
+  assert.match(sql, /created_by_seat_id/);
+  assert.match(sql, /distributed_by_seat_id/);
+  assert.match(sql, /'president_internal'/);
+  assert.match(sql, /p_distributed_by_seat_id is distinct from 'muse'/);
+  assert.match(sql, /connection_status = 'connected'/);
+  assert.match(sql, /scope_version = scope_version \+ 1/);
+  assert.match(sql, /distribution_cancel_after_claim_forbidden/);
+  assert.match(sql, /'distribute','reassign','cancel'/);
+  assert.match(sql, /grant execute on function public\.distribute_hq_internal_task/);
+  assert.doesNotMatch(sql,
+    /grant execute on function public\.(distribute_hq_internal_task|update_hq_president_task_scope|reassign_hq_president_task|cancel_hq_president_task)[\s\S]{0,300}to authenticated/);
+  assert.ok(schema.includes(sql.trim()),
+    "schema.sql must embed president-task-distribution.sql verbatim");
 });

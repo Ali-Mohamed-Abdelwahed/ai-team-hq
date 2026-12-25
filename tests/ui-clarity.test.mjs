@@ -19,13 +19,48 @@ test("discussion panel is bounded with an internal scroll body above messages/co
   assert.match(css, /\.composer\{flex:none/);
 });
 
-test("member chips wrap on desktop and show a persistent scroll affordance on phone", () => {
-  assert.match(css, /\.member-chips\{[^}]*display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(168px,100%\),1fr\)\)/);
-  assert.match(css, /@media \(max-width:860px\)[\s\S]*\.member-chips\{[^}]*overflow-x:auto/);
-  assert.match(css, /\.member-chips::-webkit-scrollbar-thumb\{background:rgba\(167,139,250,\.72\)/);
-  assert.match(css, /mask-image:linear-gradient/);
+test("member chips are one fixed-size draggable scroll strip, never wrapped or shrunk", () => {
+  const strip = css.slice(css.lastIndexOf("/* شريط أعضاء واحد قابل للسحب"));
+  assert.ok(strip.length > 0);
+  assert.match(strip, /\.member-chips\{[^}]*display:flex;flex-wrap:nowrap/);
+  assert.match(strip, /\.member-chips\{[^}]*height:62px;min-height:62px;max-height:62px/);
+  assert.match(strip, /\.member-chips\{[^}]*overflow-x:auto;overflow-y:hidden/);
+  assert.match(strip, /\.member-chips\{[^}]*align-items:flex-start/);
+  assert.match(strip, /\.member-chips\{[^}]*padding:6px 10px 10px;gap:6px/);
+  assert.match(strip, /scroll-padding-inline:10px/);
+  assert.match(strip, /\.member-chips\{[^}]*cursor:grab/);
+  assert.match(strip, /\.member-chip\{[^}]*flex:0 0 190px;width:190px;height:46px;min-height:46px/);
+  assert.match(strip, /@media \(max-width:860px\)[\s\S]*\.member-chips\{[^}]*padding:7px 10px 9px;gap:7px/);
+  assert.match(strip, /@media \(max-width:860px\)[\s\S]*\.member-chip\{flex:0 0 154px;width:154px\}/);
+  assert.doesNotMatch(strip, /display:grid|flex-wrap:wrap/);
+  // scrollbar رفيع محجوز مكانه في حشو الحاوية، mauve عند hover/focus
+  // على سطح المكتب وظاهر دائمًا على الهاتف، مع تلاشي جهة المحتوى المخفي.
+  assert.match(strip, /\.member-chips::-webkit-scrollbar\{height:6px\}/);
+  assert.match(strip, /\.member-chips:hover::-webkit-scrollbar-thumb,[\s\S]*background:rgba\(167,139,250,\.55\)/);
+  assert.match(strip, /@media \(max-width:860px\)[\s\S]*\.member-chips::-webkit-scrollbar-thumb\{background:rgba\(167,139,250,\.72\)\}/);
+  assert.match(strip, /\.member-chips\.fade-left\{[^}]*mask-image:linear-gradient\(to right,transparent 0,#000 18px/);
+  assert.match(strip, /\.member-chips\.fade-right\{[^}]*mask-image:linear-gradient\(to right,#000 0,#000 calc\(100% - 18px\),transparent 100%\)/);
+  assert.match(strip, /\.member-chip:focus-visible\{outline:2px solid var\(--mauve\)/);
+  // سحب ماوس لا يتحول لنقرة، عجلة أفقية، أسهم/Home/End،
+  // وحفظ موضع التمرير والتركيز عبر إعادة رسم الشيبس.
+  assert.match(app, /setupMemberChipsScroll/);
+  assert.match(app, /box\.addEventListener\("pointerdown"/);
+  assert.match(app, /box\.scrollLeft = drag\.startScroll - dx/);
+  assert.match(app, /suppressClickUntil = Date\.now\(\) \+ 250/);
+  assert.match(app, /box\.addEventListener\("wheel"/);
+  assert.match(app, /box\.scrollLeft \+= rtl \? -delta : delta/);
+  assert.match(app, /e\.key === "ArrowLeft"/);
+  assert.match(app, /e\.key === "Home"/);
+  assert.match(app, /e\.key === "End"/);
+  assert.match(app, /var previousScrollLeft = chipsBox\.scrollLeft/);
+  assert.match(app, /chipsBox\.scrollLeft = previousScrollLeft/);
+  assert.match(app, /restored\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(app, /function scrollMemberChipIntoView\(chip, smooth\)/);
+  assert.match(app, /function updateMemberChipsFade\(box\)/);
+  assert.match(app, /pos > 14/);
   assert.match(app, /shortConnectionLabel\(s\)/);
   assert.match(app, /aria-label="' \+ esc\(s\.name/);
+  assert.match(app, /aria-pressed="/);
 });
 
 test("Latin handles are bidi-isolated in text and rendered HTML", () => {
@@ -103,4 +138,23 @@ test("room rows are compact, badge cannot overlap the name, and scrolling is vis
   assert.match(css, /\.room-count\{[^}]*flex:none[^}]*white-space:nowrap/);
   assert.match(css, /@media \(max-width:860px\)[\s\S]*\.room-btn-main\{flex-direction:column/);
   assert.match(css, /@media \(max-width:860px\)[\s\S]*\.rooms-list\{[^}]*overflow-x:auto/);
+});
+
+test("roles and permissions are stated concisely in the team drawer", () => {
+  const team = html.slice(html.indexOf('id="tab-team"'), html.indexOf('id="tab-tasks"'));
+  assert.match(team, /class="roles-card" aria-labelledby="rolesTitle"/);
+  assert.match(team, /<h3 id="rolesTitle">المناصب والصلاحيات<\/h3>/);
+  assert.ok(team.indexOf("فريقك يا Ali") < team.indexOf("المناصب والصلاحيات"));
+  assert.ok(team.indexOf("المناصب والصلاحيات") < team.indexOf('id="seatsGrid"'));
+  const list = team.slice(team.indexOf('class="roles-card"'), team.indexOf("</section>", team.indexOf('class="roles-card"')));
+  assert.equal((list.match(/<li>/g) || []).length, 4);
+  assert.match(list, /Ali:<\/b> رئيس المشروع وصاحب القرار الأخير/);
+  assert.match(list, /اعتماد التنفيذ الخارجي\/الفولدر\/الإرسال\/النشر\/الصرف\/الحسابات عنده بـ«اعتمد مرة» على النطاق الدقيق/);
+  assert.match(list, /Muse:<\/b> مساعد رئيس المشروع ورئيس تشغيل الفريق/);
+  assert.match(list, /يوزع الداخلي الآمن بنطاق محدد لمنفذ ومراجع مستقل، ولا يعتمد تنفيذه ولا ينتحل Ali/);
+  assert.match(list, /نائب بوابة مستقل:<\/b> يراجع اقتراحات التنفيذ قبل Ali، خصوصًا اقتراحات Muse/);
+  assert.match(list, /باقي الأعضاء:<\/b> بحث وتنفيذ ومراجعة ونقد داخل النطاق فقط/);
+  assert.match(css, /\.roles-card\{[^}]*background:var\(--panel\)[^}]*border:1px solid var\(--line\)/);
+  assert.match(css, /\.roles-card li\{[^}]*overflow-wrap:anywhere/);
+  assert.doesNotMatch(css, /\.roles-card\{[^}]*(height:|overflow:hidden|white-space:nowrap)/);
 });
