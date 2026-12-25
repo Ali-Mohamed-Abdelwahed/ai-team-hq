@@ -65,6 +65,44 @@
   </div>
 </header>
 
+<!-- شاشة فتح صريحة: تظهر فورًا ما دام التطبيق مقفلًا بانتظار الجلسة
+     (html.auth-locked من سكربت الرأس)، فلا جسم فاضي أبدًا لو علّق
+     تحميل سكربت (CDN/أصل قشرة) أو تأخر التحقق من الجلسة. سكربت الواجهة
+     يخفيها عند ظهور الدخول/الاستعادة/التطبيق. -->
+<section class="login-screen boot-screen" id="bootScreen" aria-labelledby="bootTitle">
+  <div class="login-card">
+    <span class="brand-mark login-mark" aria-hidden="true"><i></i><i></i></span>
+    <h1 id="bootTitle">جارٍ فتح المقر…</h1>
+    <p class="login-sub" id="bootText">بنجهّز الواجهة ونتحقق من جلستك. ثواني وتظهر بياناتك،
+      وجلستك محفوظة زي ما هي — مش هنطلب كلمة السر من جديد لمجرد التأخير.</p>
+    <button class="btn btn-accent btn-block login-submit" id="bootReloadBtn" type="button" hidden>حدّث الصفحة</button>
+    <p class="hint login-hint" id="bootHint" hidden>التحديث هنا إعادة تحميل بس:
+      ما بيمسحش جلستك ولا بياناتك ولا كاش المتصفح كله.</p>
+  </div>
+</section>
+<script>
+  // Watchdog مستقل عن كل السكربتات الخارجية: لو سكربت الواجهة ما وصلش
+  // لinitAuth خلال 12 ثانية (CDN معلّق، أصل قشرة مختلط النسخ، خطأ
+  // قبل التهيئة) نحوّل شاشة الفتح لرسالة صريحة وزر تحديث بدل فراغ.
+  // لا مسح تخزين ولا جلسة ولا كاش من هنا أبدًا.
+  (function () {
+    var btn = document.getElementById("bootReloadBtn");
+    if (btn) btn.addEventListener("click", function () { window.location.reload(); });
+    window.setTimeout(function () {
+      if (window.__HQ_BOOTED) return;
+      if (!document.documentElement.classList.contains("auth-locked")) return;
+      var text = document.getElementById("bootText");
+      var hint = document.getElementById("bootHint");
+      if (text) text.textContent =
+        "فتح المقر طول عن المعتاد — غالبًا سكربت أو اتصال علّق قبل ما الواجهة تجهز. " +
+        "جلستك محفوظة ومش هنطلب كلمة السر من جديد؛ حدّث الصفحة ولو اتكررت جرّب " +
+        "تعطيل مانع إعلانات/إضافة على الموقع ده أو افتح في نافذة خاصة للتجربة.";
+      if (btn) btn.hidden = false;
+      if (hint) hint.hidden = false;
+    }, 12000);
+  })();
+</script>
+
 <!-- شاشة الدخول: تظهر فقط في وضع Supabase قبل وجود جلسة -->
 <section class="login-screen" id="loginScreen" aria-labelledby="loginTitle" hidden>
   <div class="login-card">

@@ -24,6 +24,11 @@ html.auth-locked #main,
 html.auth-locked footer,
 html.auth-locked .top-actions,
 html.auth-locked .skip{display:none!important}
+/* شاشة الفتح: ظاهرة فقط والتطبيق مقفل بانتظار الجلسة/التهيئة،
+   فلا جسم فاضي لو علّق سكربت قبل app.js. app.js يخفيها بـhidden
+   عند ظهور الدخول/الاستعادة/التطبيق، و[hidden] يغلب دائمًا. */
+.boot-screen{display:none}
+html.auth-locked .boot-screen{display:grid}
 html{scroll-behavior:smooth}
 body{
   margin:0;

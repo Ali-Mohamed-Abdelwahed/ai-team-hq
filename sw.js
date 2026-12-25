@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v17";
+var SHELL_CACHE = "hq-shell-v18";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -79,7 +79,14 @@ self.addEventListener("install", function (event) {
   // من زر «تحديث جاهز» في الواجهة.
   event.waitUntil(
     caches.open(SHELL_CACHE).then(function (cache) {
-      return cache.addAll(SHELL_ASSETS);
+      // طلبات reload صريحة: تثبيت النسخة الجديدة يمر على fetch handler
+      // النسخة القديمة المسيطرة، ولو ردّت stale-while-revalidate من
+      // كاشها امتلأ كاش v18 بأصول v17/أقدم واختلطت النسخ (index جديد
+      // مع app/store قدام) وعلّقت الواجهة فاضية. reload يعني شبكة
+      // أولًا عند القديم والجديد معًا، فالكاش الجديد نقي من الشبكة.
+      return Promise.all(SHELL_ASSETS.map(function (asset) {
+        return cache.add(new Request(asset, { cache: "reload" }));
+      }));
     })
   );
 });
@@ -126,6 +133,28 @@ self.addEventListener("fetch", function (event) {
     event.respondWith(
       fetch(request).catch(function () {
         return caches.match("./index.html", { ignoreSearch: true });
+      })
+    );
+    return;
+  }
+
+  // طلب reload/no-cache صريح (تثبيت SW أحدث أو تحديث قسري):
+  // شبكة أولًا وتحديث الكاش، ولا رد stale أبدًا — ده اللي يمنع
+  // تسميم كاش النسخة الجديدة بأصول النسخة المسيطرة القديمة،
+  // ويخلي Ctrl+Shift+R فعّالًا رغم ignoreSearch تحت.
+  if (request.cache === "reload" || request.cache === "no-cache" ||
+      request.cache === "no-store") {
+    event.respondWith(
+      fetch(request).then(function (response) {
+        if (response && response.status === 200 && response.type === "basic") {
+          var copy = response.clone();
+          caches.open(SHELL_CACHE).then(function (cache) {
+            cache.put(request, copy);
+          });
+        }
+        return response;
+      }).catch(function () {
+        return caches.match(request, { ignoreSearch: true });
       })
     );
     return;

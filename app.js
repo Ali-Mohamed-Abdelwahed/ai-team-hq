@@ -183,6 +183,24 @@
     return "تعذر تسجيل الدخول: " + raw;
   }
 
+  // شاشة الفتح الصريحة في index.html: ظاهرة ما دام auth-locked،
+  // وتختفي أول ما تظهر شاشة حقيقية (دخول/استعادة/تطبيق/محلي).
+  function hideBootScreen() {
+    var boot = $("bootScreen");
+    if (boot) boot.hidden = true;
+  }
+  function showBootFallback(message) {
+    var boot = $("bootScreen");
+    if (!boot) return;
+    var text = $("bootText");
+    if (text && message) text.textContent = message;
+    var btn = $("bootReloadBtn");
+    if (btn) btn.hidden = false;
+    var hint = $("bootHint");
+    if (hint) hint.hidden = false;
+    boot.hidden = false;
+  }
+
   function showLoginError(message) {
     var box = $("loginError");
     box.textContent = message || "";
@@ -268,6 +286,7 @@
   }
 
   function showRecoveryLoading() {
+    hideBootScreen();
     document.documentElement.classList.add("auth-locked");
     $("loginScreen").hidden = true;
     $("recoveryScreen").hidden = false;
@@ -280,6 +299,7 @@
   }
 
   function showRecoveryForm() {
+    hideBootScreen();
     recoveryMode = true;
     recoverySessionReady = true;
     document.documentElement.classList.add("auth-locked");
@@ -297,6 +317,7 @@
   }
 
   function showRecoveryExpired() {
+    hideBootScreen();
     recoveryMode = true;
     recoverySessionReady = false;
     document.documentElement.classList.add("auth-locked");
@@ -339,6 +360,7 @@
   }
 
   function showLogin(message, successMessage) {
+    hideBootScreen();
     stopLiveMessages();
     enteredUserId = null;
     appStarted = false;
@@ -364,6 +386,7 @@
       else showRecoveryLoading();
       return;
     }
+    hideBootScreen();
     document.documentElement.classList.remove("auth-locked");
     $("loginScreen").hidden = true;
     $("recoveryScreen").hidden = true;
@@ -392,7 +415,11 @@
   }
 
   function initAuth() {
+    // علم للـwatchdog المستقل في index.html: التهيئة بدأت فعلًا،
+    // فلا رسالة تعليق فوق شاشة حقيقية.
+    window.__HQ_BOOTED = true;
     if (auth.mode === "local") {
+      hideBootScreen();
       document.documentElement.classList.remove("auth-locked", "supabase-mode");
       $("loginScreen").hidden = true;
       $("recoveryScreen").hidden = true;
@@ -410,6 +437,7 @@
       return;
     }
     if (auth.mode === "misconfigured" || !auth.client) {
+      hideBootScreen();
       document.documentElement.classList.add("auth-locked");
       $("loginScreen").hidden = false;
       $("recoveryScreen").hidden = true;
@@ -422,6 +450,7 @@
     // وضع Supabase: التطبيق مقفل ولا تُطلب أي بيانات قبل ثبوت الجلسة.
     // لينك الاستعادة يسبق كل شيء: شاشة كلمة سر جديدة، لا فتح للتطبيق.
     document.documentElement.classList.add("auth-locked");
+    hideBootScreen();
     $("dangerZone").hidden = true;
     if (recoveryMode) {
       if (authRedirect.isExpiredError) showRecoveryExpired();
@@ -462,7 +491,22 @@
         showLogin("", success);
       }
     });
+    // مهلة تحقق الجلسة: لو getSession علّق (قفل جلسة/تجديد توكن/
+    // شبكة) لا فراغ ولا طلب كلمة سر؛ شاشة فتح صريحة بزر تحديث،
+    // والوعد الأصلي شغال — لو رجع بعدها enterApp/showLogin يخفيها.
+    // لا مسح جلسة ولا تخزين من هنا.
+    var sessionSettled = false;
+    window.setTimeout(function () {
+      if (sessionSettled || enteredUserId || appStarted || recoveryMode) return;
+      if (!document.documentElement.classList.contains("auth-locked")) return;
+      $("loginScreen").hidden = true;
+      showBootFallback(
+        "التحقق من جلستك طول عن المعتاد — غالبًا تجديد جلسة أو اتصال علّق. " +
+        "جلستك محفوظة ومش هنطلب كلمة السر من جديد لمجرد التأخير؛ استنى لحظات " +
+        "أو حدّث الصفحة، ولو ظهرت شاشة الدخول بعد التحديث سجّل دخولك عادي.");
+    }, 12000);
     auth.client.auth.getSession().then(function (res) {
+      sessionSettled = true;
       if (res.error) throw res.error;
       var session = res.data && res.data.session;
       if (recoveryMode) {
@@ -482,6 +526,7 @@
         showLogin("");
       }
     }).catch(function (err) {
+      sessionSettled = true;
       if (recoveryMode) showRecoveryExpired();
       else showLogin(arabicAuthError(err));
     });
