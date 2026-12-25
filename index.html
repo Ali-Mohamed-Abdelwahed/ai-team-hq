@@ -52,7 +52,6 @@
     <span class="pwa-status" id="pwaStatus" role="status" aria-live="polite" hidden></span>
     <button class="btn btn-ghost-light" id="pwaUpdateBtn" type="button" hidden>تحديث جاهز — طبّقه</button>
     <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" hidden>تثبيت المقر</button>
-    <button class="btn btn-accent" id="addAgentBtn" type="button">+ عضو جديد</button>
     <details class="top-more">
       <summary class="btn btn-ghost-light" aria-label="أدوات إضافية">المزيد</summary>
       <div class="top-more-menu">
@@ -147,7 +146,7 @@
     <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
     <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام <span class="tab-badge" id="taskApprovalBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="memory" aria-selected="false">ذاكرة الغرفة <span class="tab-badge" id="memoryBadge" hidden></span></button>
-    <button type="button" role="tab" data-tab="responses" aria-selected="false">إدخال رد من خارج المقر <span class="tab-badge" id="pendingBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="responses" aria-selected="false">سجل الردود الخارجية <span class="tab-badge" id="pendingBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
   </nav>
       <details class="add-room">
@@ -486,7 +485,7 @@
                 <input name="dueAt" type="datetime-local">
               </label>
             </div>
-            <p class="hint" id="suggestionFormHint">المتصل يوقظ بمنشن في الغرفة. ChatGPT وClaude غير متصلين: هيتجهز نص الطلب للنسخ اليدوي ولا هيتقال إنه اتبعت. طلب Muse نفسه يطلع لك موسومًا «من Muse — بلا فحص رئيس» لأنه لا يفحص نفسه.</p>
+            <p class="hint" id="suggestionFormHint">الفريق النشط خمسة فقط: Muse وGemini وInstinct ١ وInstinct ٢ وAntigravity، والمتصل منهم يوقظ بمنشن في الغرفة. لا مسار يدوي لعضو خارج الفريق. طلب Muse نفسه يطلع لك موسومًا «من Muse — بلا فحص رئيس» لأنه لا يفحص نفسه.</p>
             <div class="suggestion-form-actions">
               <button class="btn btn-accent" id="suggestionSubmitBtn" type="submit">ابعت الطلب للعضو</button>
               <button class="btn btn-ghost-light" id="suggestionCancelBtn" type="button">إلغاء</button>
@@ -554,34 +553,13 @@
   <section id="tab-responses" class="support-panel manual-response-panel" hidden aria-labelledby="manualResponseTitle">
     <div class="section-head manual-response-head">
       <div>
-        <h2 id="manualResponseTitle">إدخال رد من خارج المقر</h2>
-        <p>لأعضاء غير متصلين مثل ChatGPT وClaude، أو رد وصلك خارج المقر. قائمة العضو تعرض غير المتصلين افتراضيًا. الرد يتحفظ هنا بانتظار فحصه واعتماد Ali؛ الحفظ وحده لا يدمجه في الشات ولا يجعله نتيجة معتمدة. الدمج يحصل بس لما تضغط «فحص الردود»، والاعتماد قرار منفصل بعده.</p>
-        <p class="manual-response-difference"><b>الفرق عن المهمة:</b> إنشاء/متابعة المهمة من بطاقة المهمة في الشات؛ هنا إدخال رد خارجي فقط.</p>
+        <h2 id="manualResponseTitle">سجل الردود الخارجية التاريخي</h2>
+        <p>إدخال رد خارجي جديد مقفول بقرار إداري: الفريق النشط خمسة فقط وردودهم تأتي من قنوات المقر. ما هنا سجل تاريخي محفوظ للقراءة والفحص/الاعتماد التاريخي فقط، ولا يُنسب منه عمل جديد لأي عضو خارج الفريق.</p>
+        <p class="manual-response-difference"><b>الفرق عن المهمة:</b> إنشاء/متابعة المهمة من بطاقة المهمة في الشات؛ هنا لا إنشاء ولا إدخال جديد، سجل قديم فقط.</p>
       </div>
-      <button class="btn btn-ghost-light manual-response-close" id="responsesCloseBtn" type="button" aria-label="إغلاق إدخال رد من خارج المقر">✕ إغلاق</button>
+      <button class="btn btn-ghost-light manual-response-close" id="responsesCloseBtn" type="button" aria-label="إغلاق سجل الردود الخارجية">✕ إغلاق</button>
     </div>
 
-    <form id="addResponseForm" class="card form-card manual-response-form">
-      <h3>رد خارجي جديد</h3>
-      <div class="form-row">
-        <label>المهمة المرتبطة
-          <select name="task" id="responseTask" required></select>
-        </label>
-        <label>العضو صاحب الرد
-          <select name="seat" id="responseSeat" required aria-describedby="responseAllConnectedHint responseConnectedHint"></select>
-        </label>
-      </div>
-      <label class="manual-response-show-connected">
-        <input type="checkbox" id="responseShowConnected">
-        <span>إظهار المتصلين — لرد وصل خارج المقر فقط</span>
-      </label>
-      <p class="manual-response-all-connected-hint" id="responseAllConnectedHint" role="status" hidden>كل الأعضاء متصلون وردودهم تأتي تلقائيًا. لو وصلك رد استثنائي خارج المقر، فعّل «إظهار المتصلين» فوق.</p>
-      <p class="manual-response-connected-hint" id="responseConnectedHint" role="status" hidden>العضو ده متصل ورده بييجي تلقائيًا؛ استخدم الإدخال اليدوي بس لو الرد وصلك خارج المقر.</p>
-      <label>نص الرد كما وصلك
-        <textarea name="body" rows="6" required placeholder="الصق رد العضو كما وصل خارج المقر، دون تعديل."></textarea>
-      </label>
-      <button class="btn btn-accent manual-response-submit" id="addResponseSubmitBtn" type="submit">حفظ الرد الخارجي بانتظار الفحص والاعتماد</button>
-    </form>
 
     <div class="filters-row">
       <label>تصفية بالغرفة
@@ -813,14 +791,14 @@
   </form>
 </dialog>
 
-<!-- إضافة / تعديل عضو -->
+<!-- تعديل عضو نشط من الفريق الخماسي فقط -->
 <dialog id="agentDialog" aria-labelledby="agentDialogTitle">
   <form id="agentForm" method="dialog">
-    <h2 id="agentDialogTitle">عضو جديد في الفريق</h2>
-    <p class="hint">بلا كلمات مرور ولا مفاتيح هنا أبدًا. العضو الجديد يظهر في الشات والبطاقات فورًا بحالة «بانتظار التفعيل»، والتحقق والتوصيل الفعلي خطوة لاحقة بموافقة Ali.</p>
+    <h2 id="agentDialogTitle">تعديل عضو نشط</h2>
+    <p class="hint">بلا كلمات مرور ولا مفاتيح هنا أبدًا. الفريق النشط خمسة فقط بقرار إداري؛ هنا تعديل بطاقة عضو نشط قائم فقط، ولا إضافة عضو ولا إعادة عضو خارج الفريق.</p>
     <input type="hidden" name="id" id="agentId">
     <label>اسم العضو
-      <input name="name" id="agentName" required maxlength="40" placeholder="مثال: Perplexity">
+      <input name="name" id="agentName" required maxlength="40" placeholder="اسم العضو النشط">
     </label>
     <label>المنشن الثابت للحساب
       <input name="handle" id="agentHandle" maxlength="40" dir="ltr" placeholder="instinct1">
@@ -836,9 +814,8 @@
       <select name="method" id="agentMethod">
         <option value="api">API مباشر (مفتاح على الخادم لاحقًا)</option>
         <option value="email">بريد إلكتروني (يُرسل له ورده يظهر هنا)</option>
-        <option value="browser" selected>متصفح عبر Muse</option>
         <option value="files">جسر ملفات على كمبيوتر Ali</option>
-        <option value="chat">محادثة مباشرة</option>
+        <option value="chat" selected>محادثة مباشرة</option>
       </select>
     </label>
     <label>بريد أو معرّف تواصل (اختياري)
@@ -855,7 +832,7 @@
     </div>
     <div class="dialog-actions">
       <button class="btn btn-ghost-light" type="button" id="agentCancelBtn">إلغاء</button>
-      <button class="btn btn-accent" type="submit" id="agentSaveBtn">إضافة العضو</button>
+      <button class="btn btn-accent" type="submit" id="agentSaveBtn">حفظ التعديل</button>
     </div>
   </form>
 </dialog>
@@ -939,10 +916,11 @@
   <div class="room-files-head">
     <div>
       <h3 id="roomFilesTitle">ملفات الغرفة</h3>
-      <p id="roomFilesHint" class="room-files-hint">مكانان للغرفة الحالية فقط: المعتمد المطبق للنسخ النهائية الكاملة ذات الحكم المسجل المطابق، وكل الملفات لكل النسخ والحالات. الأحدث نشاطًا فوق، ودوس اسم الملف لعرضه داخل المقر.</p>
+      <p id="roomFilesHint" class="room-files-hint">مكانان للغرفة الحالية فقط: المعتمد المطبق من مؤشر سجل الغرفة وحده لأصل كامل وحكم GO أحدث مطابق، وكل الملفات لنسخ السجل وبطاقات المهام غير المستوردة بلا تكرار. الأحدث نشاطًا فوق، ودوس اسم الملف لعرضه داخل المقر.</p>
     </div>
     <button class="btn btn-ghost-light" id="roomFilesClose" type="button" aria-label="إغلاق ملفات الغرفة">إغلاق ✕</button>
   </div>
+  <p id="roomFilesRegistryStatus" class="room-files-registry-status" role="status" hidden></p>
   <div class="room-files-tabs" role="tablist" aria-label="أماكن ملفات الغرفة">
     <button class="room-files-tab" id="roomFilesAppliedTab" type="button" role="tab" aria-selected="true" aria-controls="roomFilesAppliedPanel" tabindex="0">المعتمد المطبق <span id="roomFilesAppliedCount">(0)</span></button>
     <button class="room-files-tab" id="roomFilesAllTab" type="button" role="tab" aria-selected="false" aria-controls="roomFilesAllPanel" tabindex="-1">كل الملفات <span id="roomFilesAllCount">(0)</span></button>
@@ -986,6 +964,7 @@
 <script src="task-proposals.js"></script>
 <script src="suggestion-requests.js"></script>
 <script src="artifact-viewer.js"></script>
+<script src="artifact-registry.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->

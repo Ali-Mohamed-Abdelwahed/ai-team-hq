@@ -194,9 +194,16 @@
     }
     if (list.length > MAX_ATTACHMENTS) {
       errors.push({ code: "attachment_too_many",
-        detail: "الحد الأقصى 3 مرفقات إجمالًا في الرسالة الواحدة." });
+        detail: "عدد المرفقات " + list.length +
+          " فوق الحد الأقصى 3 مرفقات في الرسالة الواحدة؛ " +
+          "لم يُرفع أي ملف، والرفض بسبب العدد لا الحجم." });
     }
     var total = 0;
+    var declaredTotal = list.reduce(function (sum, file) {
+      var size = Number(file && (file.size != null ? file.size
+        : file.size_bytes != null ? file.size_bytes : file.sizeBytes));
+      return sum + (Number.isFinite(size) && size > 0 ? size : 0);
+    }, 0);
     var checked = list.map(function (file, index) {
       var name = text(file && (file.name || file.filename), 300) ||
         ("مرفق " + (index + 1));
@@ -211,22 +218,29 @@
       }
       if (!Number.isFinite(size) || size <= 0 || size > LIMITS[sniffed.kind]) {
         errors.push({ code: "attachment_size_rejected", filename: name,
-          detail: name + ": حد " + (sniffed.kind === "image" ? "الصورة 5MB"
+          detail: name + ": الحجم الفعلي " +
+            (Number.isFinite(size) && size > 0
+              ? (size / 1048576).toFixed(1) + "MB" : "غير صالح") +
+            " فوق حد " + (sniffed.kind === "image" ? "الصورة 5MB"
             : sniffed.kind === "video" ? "الفيديو 20MB" : "الملف 10MB") +
-            " بالأصل بلا تصغير أو تحويل." });
+            " بالأصل بلا تصغير أو تحويل؛ لم يُرفع الملف." });
         return null;
       }
       total += size;
       return { filename: name, kind: sniffed.kind, mime: sniffed.mime,
         ext: sniffed.ext, sizeBytes: size };
     });
-    if (total > MAX_TOTAL_BYTES) {
+    if (declaredTotal > MAX_TOTAL_BYTES) {
       errors.push({ code: "attachment_total_too_large",
-        detail: "إجمالي مرفقات الرسالة " + (total / 1048576).toFixed(1) +
-          "MB فوق حد 25MB حتى تصلح مرفق Gmail؛ قلّل العدد أو الحجم بنفسك، لا تصغير صامت." });
+        detail: "إجمالي مرفقات الرسالة " +
+          (declaredTotal / 1048576).toFixed(1) +
+          "MB فوق سقف الإجمالي 25MB؛ لم يُرفع أي ملف ولا يوجد إيصال نجاح" +
+          (list.length <= MAX_ATTACHMENTS
+            ? "، والرفض بسبب الحجم/الإجمالي لا عدد المرفقات." : ".") +
+          " قلّل الحجم بنفسك، لا تصغير صامت." });
     }
     return { ok: errors.length === 0, errors: errors,
-      count: list.length, totalBytes: total, checked: checked };
+      count: list.length, totalBytes: declaredTotal, checked: checked };
   }
 
   // manifest رسالة شات: attachments كل الأنواع، وimages نسخة
@@ -358,7 +372,10 @@
         "تحذير خصوصية الصور/الفيديو يجب أن يظهر قبل الإرسال ويتسجل.");
     }
     if (manifest.attachments.length > MAX_ATTACHMENTS) {
-      bad("attachment_too_many", "الحد الأقصى 3 مرفقات في الرسالة.");
+      bad("attachment_too_many",
+        "عدد المرفقات " + manifest.attachments.length +
+        " فوق الحد الأقصى 3 في الرسالة؛ لم يُرفع أي ملف، " +
+        "والرفض بسبب العدد لا الحجم.");
     }
     var total = 0;
     var digests = {};
@@ -397,7 +414,10 @@
     });
     if (total > MAX_TOTAL_BYTES) {
       bad("attachment_total_too_large",
-        "إجمالي مرفقات الرسالة فوق 25MB؛ لا تصلح مرفق Gmail كاملة.");
+        "إجمالي مرفقات الرسالة " + (total / 1048576).toFixed(1) +
+        "MB فوق سقف الإجمالي 25MB؛ لم يُرفع أي ملف ولا يوجد إيصال نجاح" +
+        (manifest.attachments.length <= MAX_ATTACHMENTS
+          ? "، والرفض بسبب الحجم/الإجمالي لا عدد المرفقات." : "."));
     }
     return errors;
   }
@@ -605,6 +625,22 @@
       var status = String((event && event.status) || "");
       var attachment = manifestByDigest[sha256];
       if (!attachment) {
+        var sameId = (manifestAttachments || []).find(function (a) {
+          return a && ((event && event.filename &&
+              a.filename === event.filename) ||
+            (event && event.ref && (a.ref === event.ref ||
+              a.screenshot_ref === event.ref)));
+        });
+        if (sameId && sameId.sha256 && sameId.sha256 !== sha256) {
+          results.push({ sha256: sha256, status: status,
+            outcome: "conflict_digest_mismatch",
+            declared_sha256: sha256,
+            manifest_sha256: sameId.sha256,
+            filename: sameId.filename || (event && event.filename) || "",
+            detail: "same attachment identity with a different digest; " +
+              "the old receipt/GO is not inherited" });
+          return;
+        }
         results.push({ sha256: sha256, status: status,
           outcome: "rejected_unknown_attachment" });
         return;
@@ -619,6 +655,20 @@
         if (merged[i] && merged[i].sha256 === sha256) { at = i; break; }
       }
       var current = at === -1 ? null : merged[at];
+      if (current && current.status === status) {
+        var duplicate = Object.assign({}, current, {
+          duplicate_count: (Number(current.duplicate_count) || 0) + 1,
+          last_duplicate_at: recordedAtIso,
+          duplicate_detail: "duplicate/redelivery — first receipt preserved"
+        });
+        merged[at] = duplicate;
+        results.push({ sha256: sha256, status: status,
+          outcome: "duplicate_redelivery", duplicate: true,
+          first_recorded_at: current.recorded_at || "",
+          first_evidence_ref: current.evidence_ref || "",
+          duplicate_count: duplicate.duplicate_count });
+        return;
+      }
       if (current && RECEIPT_TERMINAL[current.status] &&
           current.status !== status) {
         results.push({ sha256: sha256, status: status,

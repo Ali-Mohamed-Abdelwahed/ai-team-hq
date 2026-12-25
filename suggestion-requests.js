@@ -56,7 +56,11 @@
     { key: "risk", label: "مخاطرة / أمان",
       topic: "اقتراح تعديل واحد يسد مخاطرة أو ثغرة عملية" }
   ];
-  var MANUAL_SEATS = ["chatgpt", "claude"];
+  var ACTIVE_SEATS = ["muse", "gemini", "instinct", "instinct-2", "antigravity"];
+  var RETIRED_SEATS = ["chatgpt", "claude"];
+  // لا مقاعد يدوية بعد قرار Ali الإداري 2026-12-25: الفريق النشط
+  // خمسة متصلون فقط، والطلب الجديد لغيرهم مرفوض لا «يدوي للنسخ».
+  var MANUAL_SEATS = [];
   var REVIEW_CHECKS = [
     { key: "clarity", label: "الوضوح" },
     { key: "feasibility", label: "الجدوى" },
@@ -85,6 +89,8 @@
     return !!seat && seat.enabled !== false && seat.connection === "connected";
   }
   function isManualSeat(seatId) { return MANUAL_SEATS.indexOf(seatId) !== -1; }
+  function isActiveSeat(seatId) { return ACTIVE_SEATS.indexOf(seatId) !== -1; }
+  function isRetiredSeat(seatId) { return RETIRED_SEATS.indexOf(seatId) !== -1; }
 
   function normalizeRequest(input) {
     input = input || {};
@@ -99,19 +105,20 @@
     };
   }
 
-  // طلب يدوي فقط. العضو المتصل يوقظ بمنشن، وChatGPT/Claude يدوي
-  // حتى يتصلا: ينشأ الطلب بنص جاهز للنسخ ولا يُدعى إرسال تلقائي.
+  // طلب يدوي فقط لعضو نشط متصل من الخمسة؛ أي معرّف قديم خارجهم
+  // مرفوض صراحة ولا يتحول لطلب يدوي أو نص للنسخ.
   function validateRequest(input, seats, rooms) {
     var req = normalizeRequest(input);
     var errors = [];
     var seat = (seats || []).filter(function (s) { return s.id === req.memberSeatId; })[0];
     var room = (rooms || []).filter(function (r) { return r.id === req.roomId; })[0];
-    if (!seat || seat.enabled === false) {
-      errors.push({ code: "suggestion_member_invalid",
-        message: "اختر عضوًا موجودًا ومفعّلًا." });
-    } else if (!seatConnected(seat) && !isManualSeat(seat.id)) {
+    if (!isActiveSeat(req.memberSeatId) || !seat || seat.enabled === false) {
+      errors.push({ code: isRetiredSeat(req.memberSeatId)
+          ? "suggestion_member_retired" : "suggestion_member_invalid",
+        message: "اختر عضوًا نشطًا من الفريق الحالي: Muse أو Gemini أو Instinct ١ أو Instinct ٢ أو Antigravity." });
+    } else if (!seatConnected(seat)) {
       errors.push({ code: "suggestion_member_not_connected",
-        message: "العضو ده غير متصل، فلا منشن يوقظه. المتصلون أو ChatGPT/Claude يدويًا بس." });
+        message: "العضو النشط ده غير متصل حاليًا، فلا منشن يوقظه ولا طلب يدوي بديل." });
     }
     if (!room) {
       errors.push({ code: "suggestion_room_invalid",
@@ -137,7 +144,7 @@
       ok: errors.length === 0,
       errors: errors,
       request: req,
-      manual: !!seat && isManualSeat(seat.id) && !seatConnected(seat)
+      manual: false
     };
   }
 
@@ -465,7 +472,11 @@
     KIND_LABELS: KIND_LABELS,
     STATUS_LABELS: STATUS_LABELS,
     TOPIC_TEMPLATES: TOPIC_TEMPLATES,
+    ACTIVE_SEATS: ACTIVE_SEATS,
+    RETIRED_SEATS: RETIRED_SEATS,
     MANUAL_SEATS: MANUAL_SEATS,
+    isActiveSeat: isActiveSeat,
+    isRetiredSeat: isRetiredSeat,
     REVIEW_CHECKS: REVIEW_CHECKS,
     normalizeRequest: normalizeRequest,
     validateRequest: validateRequest,

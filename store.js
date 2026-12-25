@@ -34,9 +34,81 @@
     chat: "محادثة Muse",
     api: "API مباشر",
     email: "بريد إلكتروني",
-    browser: "متصفح عبر Muse",
+    browser: "طريقة تاريخية غير نشطة",
     files: "جسر ملفات"
   };
+
+  var ACTIVE_SEAT_IDS = ["muse", "gemini", "instinct", "instinct-2", "antigravity"];
+  var RETIRED_SEAT_IDS = ["chatgpt", "claude"];
+  function isActiveSeatId(id) { return ACTIVE_SEAT_IDS.indexOf(id) !== -1; }
+  function isRetiredSeatId(id) { return RETIRED_SEAT_IDS.indexOf(id) !== -1; }
+  function retiredSeatError(field) {
+    var err = new Error(
+      "retired_seat_not_active: " + field +
+      " خارج الفريق النشط بقرار إداري؛ الفريق خمسة فقط والسجل التاريخي للقراءة فقط.");
+    err.code = "retired_seat_not_active";
+    return err;
+  }
+  function activeSeatGuard(id, field, allowEmpty) {
+    if (!id && allowEmpty) return null;
+    return isActiveSeatId(id) ? null : retiredSeatError(field || "seat_id");
+  }
+  function retiredIdentityGuard(value, field) {
+    var normalized = String(value || "").trim().toLowerCase()
+      .replace(/^@+/, "").replace(/[\s_-]+/g, "");
+    return ["chatgpt", "claude", "شات", "تشات", "شاتجيبيتي",
+      "تشاتجيبيتي", "كلود", "كلاود"].indexOf(normalized) !== -1
+      ? retiredSeatError(field || "seat identity") : null;
+  }
+  function messageSeatGuard(msg) {
+    if (!msg) return null;
+    if (msg.senderType === "agent") {
+      var senderGuard = activeSeatGuard(msg.senderId, "sender_id", false);
+      if (senderGuard) return senderGuard;
+    }
+    var ids = [].concat(msg.recipients || [], msg.mentions || []);
+    for (var i = 0; i < ids.length; i++) {
+      if (isRetiredSeatId(ids[i]) || retiredIdentityGuard(ids[i], "mention")) {
+        return retiredSeatError("recipient/mention");
+      }
+    }
+    return null;
+  }
+  function taskSeatGuard(task, patchOnly) {
+    if (!task) return null;
+    if (!patchOnly || Object.prototype.hasOwnProperty.call(task, "assignee")) {
+      var assigneeGuard = activeSeatGuard(task.assignee, "assignee", true);
+      if (assigneeGuard) return assigneeGuard;
+    }
+    if (!patchOnly ||
+        Object.prototype.hasOwnProperty.call(task, "reviewerSeatId")) {
+      var reviewerGuard = activeSeatGuard(
+        task.reviewerSeatId, "reviewer_seat_id", true);
+      if (reviewerGuard) return reviewerGuard;
+    }
+    return null;
+  }
+  function discussionSeatGuard(session) {
+    var ids = [].concat((session && session.participantIds) || [],
+      session && session.redTeamSeatId ? [session.redTeamSeatId] : [],
+      session && session.factCheckerSeatId ? [session.factCheckerSeatId] : []);
+    for (var i = 0; i < ids.length; i++) {
+      var guard = activeSeatGuard(ids[i], "discussion participant", false);
+      if (guard) return guard;
+    }
+    return null;
+  }
+  function normalizeSeatForDisplay(seat) {
+    if (!seat || isActiveSeatId(seat.id)) return seat;
+    // صف قاعدة بيانات قديم يبقى للنسب/FK والتاريخ، لكنه معطّل
+    // ومخفي من كل اختيار نشط؛ لا حذف يكسر العلاقات التاريخية.
+    return Object.assign({}, seat, {
+      enabled: false,
+      connection: "retired",
+      connectionLabel: "خارج الفريق النشط — سجل تاريخي فقط",
+      retired: true
+    });
+  }
 
   function seed() {
     var now = new Date().toISOString();
@@ -53,59 +125,41 @@
         },
         {
           id: "gemini", name: "Gemini", handle: "Gemini",
-          role: "باحث ورأي ثانٍ: تحقق من المصادر وبدائل الحلول",
+          role: "باحث ومراجع ورأي ثانٍ: تحقق من المصادر ونقد البدائل، لا منفذ مهام قوية",
           department: "البحث والشرح",
-          connection: "waiting", method: "api",
-          connectionLabel: "بانتظار مفتاح API مجاني",
+          connection: "connected", method: "api",
+          connectionLabel: "متصل عبر API الخادم",
           contact: "", color: "#3b82f6", enabled: true,
-          note: "التوصيل المباشر الحقيقي الأول المخطط له، عبر Edge Function على الخادم لا من الواجهة."
-        },
-        {
-          id: "chatgpt", name: "ChatGPT", handle: "ChatGPT",
-          role: "تصميم وتجربة استخدام ونصوص واجهة",
-          department: "التصميم",
-          connection: "browser", method: "browser",
-          connectionLabel: "عبر المتصفح — بانتظار التفعيل",
-          contact: "", color: "#14b8a6", enabled: true,
-          note: "لا API مجانيًا للحساب المجاني؛ تُسلَّم الحزمة عبر المتصفح بواسطة Muse ويعود الرد إلى الشات."
-        },
-        {
-          id: "claude", name: "Claude", handle: "Claude",
-          role: "مراجعة كود ونقد الحلول",
-          department: "المراجعة والنقد",
-          connection: "browser", method: "browser",
-          connectionLabel: "عبر المتصفح — بانتظار التفعيل",
-          contact: "", color: "#f97316", enabled: true,
-          note: "يراجع ما ينفذه غيره بعين ناقدة قبل اعتماد Ali."
+          note: "متصل عبر dispatch-gemini على الخادم؛ دوره بحث ومراجعة ورأي إضافي."
         },
         {
           // يبقى المعرّف القديم "instinct" للحساب الأول حتى لا تنكسر
           // روابط الرسائل والمهام والردود إن كانت البذرة زُرعت فعلًا.
           id: "instinct", name: "Instinct ١", handle: "instinct1",
-          role: "مهام خارجية وبحث وتنفيذ عبر الإيميل",
+          role: "منفذ ومراجع قوي عبر جسر البريد",
           department: "تنفيذ خارجي — حساب ١",
-          connection: "browser", method: "email",
-          connectionLabel: "بريد/متصفح — بانتظار التفعيل",
+          connection: "connected", method: "email",
+          connectionLabel: "متصل عبر جسر البريد",
           contact: "", color: "#ec4899", enabled: true,
           note: "حساب Instinct الأول، مستقل تمامًا عن الحساب الثاني. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به."
         },
         {
           id: "instinct-2", name: "Instinct ٢", handle: "instinct2",
-          role: "متابعة ومراجعة ومهام موازية",
+          role: "منفذ ومراجع قوي مستقل عبر جسر البريد",
           department: "متابعة ومراجعة — حساب ٢",
-          connection: "browser", method: "email",
-          connectionLabel: "بريد/متصفح — بانتظار التفعيل",
+          connection: "connected", method: "email",
+          connectionLabel: "متصل عبر جسر البريد",
           contact: "", color: "#f472b6", enabled: true,
           note: "حساب Instinct الثاني، مستقل تمامًا عن الحساب الأول في البريد والردود والصلاحيات. تنبيه صلاحيات: صلاحيات هذا الحساب واسعة على جهازه السحابي، فلا تُسلَّم له أسرار ولا صلاحيات واسعة، ومهامه محدودة النطاق ومراجعة، ويُفعَّل وحده بعد اختبار قبول خاص به."
         },
         {
           id: "antigravity", name: "Antigravity", handle: "Antigravity",
-          role: "ذراع تنفيذ الكود على كمبيوتر Ali",
+          role: "كود فقط عبر جسر الجهاز، برسالة كاملة واعتماد نطاق دقيق",
           department: "تنفيذ الكود",
-          connection: "waiting", method: "files",
-          connectionLabel: "بانتظار جسر ملفات Tailscale",
+          connection: "connected", method: "files",
+          connectionLabel: "متصل بجسر الجهاز — تنفيذ الملفات مقيد باعتماد Ali",
           contact: "", color: "#22c55e", enabled: true,
-          note: "يستلم حزمة المهمة ملفًا في فولدر مشترك وينفذ على كود المشروع ويرجع النتيجة."
+          note: "لا مهام عادية ولا فتح فولدر/نسخ ملفات بلا مهمة كود كاملة واعتماد Ali مرة واحدة للنطاق الدقيق."
         }
       ],
       projects: [
@@ -163,7 +217,7 @@
         {
           id: "msg-seed-general-system", roomId: "general",
           senderType: "system", senderId: "system", senderName: "النظام",
-          body: "أهلًا بك في مقر فريق AI يا Ali. اكتب مرة واحدة هنا وكل عضو يرد عليك من تخصصه. اختار مين يشارك في الرد من الشرائح فوق، أو اعمل منشن @all أو @اسم العضو. المشاريع غرف على جنب، والمجلس العام هو الافتراضي. تنبيه صدق: Muse متصل عبر المحادثة، وبقية الأعضاء بانتظار تفعيل طرق توصيلهم واحدًا واحدًا، فرسائلهم الآن «في الانتظار» أو حزم جاهزة للتسليم، لا شات لحظي موحد بعد.",
+          body: "أهلًا بك في مقر فريق AI يا Ali. اكتب مرة واحدة هنا وكل عضو يرد عليك من تخصصه. اختار مين يشارك في الرد من الشرائح فوق، أو اعمل منشن @all أو @اسم العضو. المشاريع غرف على جنب، والمجلس العام هو الافتراضي. الفريق النشط خمسة فقط: Muse وGemini وInstinct ١ وInstinct ٢ وAntigravity، وكل منشن شغل لازم يكون رسالة كاملة.",
           recipients: [], mentions: [], routingStatus: "إعلان نظام", createdAt: now
         },
         {
@@ -232,7 +286,7 @@
         {
           id: "task-khalleha-video2", roomId: "khalleha-ai",
           title: "فيديو 2 لقناة خلّيها AI (مهمة مقترحة)",
-          description: "موضوعه المخطط: ChatGPT للمذاكرة بطرق عملية للطالب. المطلوب سكريبت مصري بسيط وتصور بصري وعنوان ووصف، وAli يسجل بصوته وينشر بنفسه.",
+          description: "موضوعه المخطط: أداة AI للمذاكرة بطرق عملية للطالب. المطلوب سكريبت مصري بسيط وتصور بصري وعنوان ووصف، وAli يسجل بصوته وينشر بنفسه.",
           criteria: "سكريبت جاهز للتسجيل بصوت Ali، كل طريقة مجربة فعلًا، وعنوان ووصف وصورة مصغرة مقترحة.",
           status: "جديدة", assignee: "", createdAt: now
         },
@@ -270,7 +324,7 @@
       activity: [
         {
           id: "act-seed", actor: "Muse", action: "إنشاء المقر", roomId: "general",
-          details: "بُني مقر فريق AI العام: شات جماعي هو القلب، والمشاريع غرف داخله، وكل الكراسي أولًا ثم التوصيل واحدًا واحدًا. لا تنفيذ خارجي قبل اعتماد Ali.",
+          details: "بُني مقر فريق AI العام: شات جماعي هو القلب، والمشاريع غرف داخله، والفريق النشط خمسة فقط. لا تنفيذ خارجي قبل اعتماد Ali.",
           createdAt: now
         }
       ]
@@ -476,16 +530,17 @@
   var LocalStore = {
     mode: "local",
     modeLabel: "وضع محلي تجريبي: البيانات في هذا المتصفح فقط، والردود تصل عبر طريقة توصيل كل عضو بعد تفعيلها، لا شات لحظي موحد بعد.",
-    listSeats: function () { return Promise.resolve(loadLocal().seats); },
-    createSeat: function (seat) {
-      var db = loadLocal();
-      seat.id = uid("agent");
-      seat.handle = handleOf(seat.handle || seat.name);
-      db.seats.push(seat);
-      saveLocal(db);
-      return Promise.resolve(seat);
+    listSeats: function () { return Promise.resolve(loadLocal().seats.map(normalizeSeatForDisplay)); },
+    createSeat: function () {
+      return Promise.reject(retiredSeatError("create_seat"));
     },
     updateSeat: function (id, patch) {
+      var guard = activeSeatGuard(id, "seat_id", false) ||
+        retiredIdentityGuard(patch && patch.name, "seat name") ||
+        retiredIdentityGuard(patch && patch.handle, "seat handle") ||
+        (patch && patch.method === "browser"
+          ? retiredSeatError("browser method") : null);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       var s = db.seats.filter(function (x) { return x.id === id; })[0];
       if (s) {
@@ -519,6 +574,8 @@
       return Promise.resolve(sorted.slice(0, cap));
     },
     createMessage: function (msg) {
+      var guard = messageSeatGuard(msg);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       msg.id = uid("msg");
       msg.createdAt = new Date().toISOString();
@@ -543,6 +600,17 @@
       return Promise.reject(new Error(
         "attachment_signed_url_local_only: الوضع المحلي التجريبي لا يملك bucket خاصًا؛ المرفق مسجل كmanifest فقط هنا."));
     },
+    listRoomArtifactRegistry: function (roomId) {
+      return Promise.resolve({
+        status: "unavailable", roomId: roomId || "",
+        families: [], versions: [], reviews: [], error: "local_mode",
+        message: "سجل ملفات الغرفة غير مفعّل في الوضع المحلي؛ المعروض ملفات بطاقات المهام فقط، ولا نسخة تدخل «المعتمد المطبق» بلا سجل."
+      });
+    },
+    getArtifactRegistryContent: function () {
+      return Promise.reject(new Error(
+        "artifact_registry_local_only: محتوى سجل الملفات غير متاح في الوضع المحلي."));
+    },
     getTaskApprovalAvailability: function () { return Promise.resolve(true); },
     getTaskEvidenceAvailability: function () { return Promise.resolve(true); },
     listTaskEvidence: function () {
@@ -558,6 +626,8 @@
       }));
     },
     createTask: function (task) {
+      var guard = taskSeatGuard(task, false);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       var prepared = taskWorkflow
         ? taskWorkflow.prepareNewTask(task, new Date().toISOString())
@@ -570,6 +640,8 @@
       return Promise.resolve(prepared);
     },
     updateTask: function (id, patch) {
+      var guard = taskSeatGuard(patch, true);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
       if (index === -1) return Promise.resolve(null);
@@ -797,6 +869,8 @@
       return Promise.resolve({ available: true, requests: requests });
     },
     createSuggestionRequest: function (input) {
+      var guard = activeSeatGuard(input && input.memberSeatId, "suggestion member", false);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       if (!Array.isArray(db.suggestionRequests)) db.suggestionRequests = [];
       if (!suggestionRequestsModule) {
@@ -1176,14 +1250,9 @@
       return Promise.resolve(db.tasks[index]);
     },
     listResponses: function () { return Promise.resolve(loadLocal().responses); },
-    createResponse: function (resp) {
-      var db = loadLocal();
-      resp.id = uid("resp");
-      resp.createdAt = new Date().toISOString();
-      resp.mergedToChat = false;
-      db.responses.unshift(resp);
-      saveLocal(db);
-      return Promise.resolve(resp);
+    createResponse: function () {
+      return Promise.reject(new Error(
+        "external_response_historical_only: إدخال رد خارجي جديد مقفول؛ السجل التاريخي للقراءة فقط."));
     },
     updateResponse: function (id, patch) {
       var db = loadLocal();
@@ -1213,6 +1282,8 @@
     },
     listDiscussions: function () { return Promise.resolve(loadLocal().discussions || []); },
     createDiscussion: function (session) {
+      var guard = discussionSeatGuard(session);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       if (!Array.isArray(db.discussions)) db.discussions = [];
       session.id = uid("disc");
@@ -1263,6 +1334,8 @@
     },
     listDiscussionReplies: function () { return Promise.resolve(loadLocal().discussionReplies || []); },
     createDiscussionReply: function (reply) {
+      var guard = activeSeatGuard(reply && reply.seatId, "discussion reply seat", false);
+      if (guard) return Promise.reject(guard);
       var db = loadLocal();
       var session = (db.discussions || []).filter(function (x) {
         return x.id === reply.sessionId;
@@ -1328,11 +1401,24 @@
       }
       return Promise.resolve(m || null);
     },
-    deleteRoomMemory: function (id) {
+    deleteRoomMemory: function (id, roomId) {
       var db = loadLocal();
-      db.roomMemory = (db.roomMemory || []).filter(function (x) { return x.id !== id; });
+      var matches = (db.roomMemory || []).filter(function (x) {
+        return x.id === id && (!roomId || x.roomId === roomId);
+      });
+      if (matches.length !== 1) {
+        return Promise.reject(new Error(
+          "room_memory_delete_count_" + matches.length +
+          ": لم يُحذف أي عنصر؛ المتوقع صف واحد بالضبط في الغرفة الحالية، والموجود " +
+          matches.length + ". حدّث القائمة وحاول من البطاقة الصحيحة."));
+      }
+      db.roomMemory = (db.roomMemory || []).filter(function (x) {
+        return !(x.id === id && (!roomId || x.roomId === roomId));
+      });
       saveLocal(db);
-      return Promise.resolve(true);
+      return Promise.resolve({
+        deleted: true, count: 1, id: id, roomId: matches[0].roomId || roomId || ""
+      });
     },
     subscribeRoomMemory: function () { return null; },
     subscribeMessages: function () {
@@ -1797,16 +1883,19 @@
       listSeats: function () {
         return rows(client.from("seats").select("*")
           .order("sort_order").order("created_at")).then(function (rs) {
-          return rs.map(seatFromRow);
+          return rs.map(seatFromRow).map(normalizeSeatForDisplay);
         });
       },
-      createSeat: function (seat) {
-        var row = seatToRow(seat);
-        row.id = uid("agent");
-        row.sort_order = 100;
-        return one(client.from("seats").insert(row).select()).then(seatFromRow);
+      createSeat: function () {
+        return Promise.reject(retiredSeatError("create_seat"));
       },
       updateSeat: function (id, patch) {
+        var guard = activeSeatGuard(id, "seat_id", false) ||
+          retiredIdentityGuard(patch && patch.name, "seat name") ||
+          retiredIdentityGuard(patch && patch.handle, "seat handle") ||
+          (patch && patch.method === "browser"
+            ? retiredSeatError("browser method") : null);
+        if (guard) return Promise.reject(guard);
         var row = {};
         if (patch.name) row.name = patch.name;
         if (patch.handle) row.handle = handleOf(patch.handle);
@@ -1856,6 +1945,8 @@
         });
       },
       createMessage: function (msg) {
+        var guard = messageSeatGuard(msg);
+        if (guard) return Promise.reject(guard);
         var row = {
           project_id: msg.roomId, sender_type: msg.senderType,
           sender_seat_id: msg.senderType === "agent" ? msg.senderId : null,
@@ -1942,7 +2033,7 @@
       // يجب أن يكون hq-visual:messages/... وإلا رفض صريح.
       getAttachmentSignedUrl: function (ref) {
         var path = String(ref || "").replace(/^hq-visual:/, "");
-        if (path === String(ref || "") || !/^messages\/[A-Za-z0-9-]+\/[0-9a-f]{64}\.[a-z0-9]+$/.test(path) ||
+        if (path === String(ref || "") || !/^(messages|artifacts)\/[A-Za-z0-9-]+\/[0-9a-f]{64}\.[a-z0-9]+$/.test(path) ||
             !client.storage || typeof client.storage.from !== "function") {
           return Promise.reject(new Error(
             "attachment_signed_url_unavailable: مرجع المرفق ليس مسار bucket خاص صالحًا."));
@@ -1957,6 +2048,29 @@
             }
             return { url: url, expiresInSeconds: 900 };
           });
+      },
+      // سجل ملفات الغرفة v17: metadata بأعمدة صريحة فقط وproject_id
+      // الحالي، عبر artifact-registry.js. قبل SQL أو عند RLS ترجع
+      // unavailable ولا تكسر الشات/بطاقات المهام. لا كتابة متصفح هنا.
+      listRoomArtifactRegistry: function (roomId) {
+        var registry = window.HQArtifactRegistry || null;
+        if (!registry || typeof registry.fetchRoomRegistry !== "function") {
+          return Promise.resolve({
+            status: "unavailable", roomId: roomId || "",
+            families: [], versions: [], reviews: [],
+            error: "artifact_registry_module_missing",
+            message: "سجل ملفات الغرفة غير مفعّل بعد؛ المعروض ملفات بطاقات المهام فقط."
+          });
+        }
+        return registry.fetchRoomRegistry(client, roomId);
+      },
+      getArtifactRegistryContent: function (versionId) {
+        var registry = window.HQArtifactRegistry || null;
+        if (!registry || typeof registry.fetchVersionContent !== "function") {
+          return Promise.reject(new Error(
+            "artifact_registry_module_missing: وحدة سجل الملفات غير محملة."));
+        }
+        return registry.fetchVersionContent(client, versionId);
       },
       getTaskApprovalAvailability: function () {
         if (taskApprovalAvailability !== null) {
@@ -2096,6 +2210,8 @@
           });
       },
       createSuggestionRequest: function (input) {
+        var guard = activeSeatGuard(input && input.memberSeatId, "suggestion member", false);
+        if (guard) return Promise.reject(guard);
         var req = suggestionRequestsModule
           ? suggestionRequestsModule.normalizeRequest(input) : input;
         return suggestionRpc("create_hq_suggestion_request", {
@@ -2230,6 +2346,8 @@
         });
       },
       createTask: function (task) {
+        var guard = taskSeatGuard(task, false);
+        if (guard) return Promise.reject(guard);
         var prepared;
         try {
           prepared = taskWorkflow ? taskWorkflow.prepareNewTask(task) : task;
@@ -2261,6 +2379,8 @@
         });
       },
       updateTask: function (id, patch) {
+        var guard = taskSeatGuard(patch, true);
+        if (guard) return Promise.reject(guard);
         var scopeKeys = ["title", "description", "criteria", "roomId", "assignee",
           "scopeKind", "workspacePath", "workspaceAccess", "scopeFiles",
           "externalActions", "expectedResult", "reviewerSeatId"];
@@ -2339,11 +2459,9 @@
           return rs.map(responseFromRow);
         });
       },
-      createResponse: function (resp) {
-        return one(client.from("responses").insert({
-          project_id: resp.roomId, task_id: resp.taskId, seat_id: resp.seatId,
-          body: resp.body, status: resp.status
-        }).select()).then(responseFromRow);
+      createResponse: function () {
+        return Promise.reject(new Error(
+          "external_response_historical_only: إدخال رد خارجي جديد مقفول؛ السجل التاريخي للقراءة فقط."));
       },
       updateResponse: function (id, patch) {
         var row = {};
@@ -2390,6 +2508,8 @@
         });
       },
       createDiscussion: function (session) {
+        var guard = discussionSeatGuard(session);
+        if (guard) return Promise.reject(guard);
         return one(client.from("discussion_sessions").insert(discussionToRow(session)).select())
           .then(discussionFromRow);
       },
@@ -2435,6 +2555,8 @@
         });
       },
       createDiscussionReply: function (reply) {
+        var guard = activeSeatGuard(reply && reply.seatId, "discussion reply seat", false);
+        if (guard) return Promise.reject(guard);
         return one(client.from("discussion_replies").upsert({
           session_id: reply.sessionId, project_id: reply.roomId,
           round: reply.round, seat_id: reply.seatId, body: reply.body
@@ -2470,9 +2592,24 @@
             .indexOf(status) !== -1 ? new Date().toISOString() : null
         }).eq("id", id).select()).then(roomMemoryFromRow);
       },
-      deleteRoomMemory: function (id) {
-        return rows(client.from("room_memory").delete().eq("id", id).select())
-          .then(function () { return true; });
+      deleteRoomMemory: function (id, roomId) {
+        var query = client.from("room_memory").delete().eq("id", id);
+        if (roomId) query = query.eq("project_id", roomId);
+        return rows(query.select("id,project_id"))
+          .then(function (deletedRows) {
+            if (!deletedRows || deletedRows.length !== 1) {
+              throw new Error(
+                "room_memory_delete_count_" +
+                (deletedRows ? deletedRows.length : 0) +
+                ": لم يُثبت حذف العنصر؛ المتوقع صف واحد بالضبط في الغرفة الحالية، " +
+                "والقاعدة رجعت " + (deletedRows ? deletedRows.length : 0) +
+                ". غالبًا الصف اتحذف قبل كده أو مش في الغرفة دي أو RLS منع الحذف.");
+            }
+            return {
+              deleted: true, count: 1, id: deletedRows[0].id,
+              roomId: deletedRows[0].project_id || roomId || ""
+            };
+          });
       },
       subscribeRoomMemory: function (onEvent) {
         // يحتاج إضافة الجدول لمنشور Realtime (سطر اختياري في SQL)؛
@@ -2527,7 +2664,9 @@
   function makeUnavailableStore(message) {
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "uploadVisualEvidence",
-      "deleteVisualEvidence", "getAttachmentSignedUrl", "listTasks", "createTask",
+      "deleteVisualEvidence", "getAttachmentSignedUrl",
+      "listRoomArtifactRegistry", "getArtifactRegistryContent",
+      "listTasks", "createTask",
       "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
       "listTaskEvidence", "decideTaskApproval", "listTaskProposals",
       "listTaskProposalEvidence", "decideTaskProposal",

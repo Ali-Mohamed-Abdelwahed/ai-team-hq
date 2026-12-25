@@ -917,6 +917,21 @@ main{padding-top:8px;padding-bottom:8px}
 
 /* ---------- وضوح الواجهة 2026-12-25: الشات أولًا بلا قص صامت ---------- */
 .handle-ltr,.mention-handle{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
+/* v17: سجل الغرفة القانوني فوق ملفات البطاقات، بلا محتوى في القوائم. */
+.room-files-registry-status{
+  margin:12px 0 0;padding:10px 12px;border:1px solid rgba(196,181,253,.45);
+  border-radius:12px;background:rgba(139,92,246,.12);color:var(--ink);
+  line-height:1.65;overflow-wrap:anywhere;
+}
+.room-files-registry-status.is-unavailable{
+  border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.12);
+}
+.room-file-state.is-go_unapplied,.room-file-state.is-unimported_go{
+  background:rgba(52,211,153,.14);color:#a7f3d0;
+}
+.room-file-state.is-summary_only,.room-file-state.is-applied_invalid{
+  background:rgba(251,191,36,.16);color:#fde68a;
+}
 /* v15: ملفات الغرفة ثابتة في رأس الغرفة، وزر ملف المهمة فوق
    البطاقة، وآخر نشاط واضح. لا ref/digest خام في القائمة. */
 .room-files-btn{min-height:44px;min-width:44px;display:inline-flex;align-items:center;gap:6px}
@@ -2152,6 +2167,19 @@ main{padding-top:8px;padding-bottom:8px}
   padding:6px 2px;color:var(--muted);cursor:pointer;font-size:.88rem;font-weight:650;
 }
 .memory-more .memory-actions{margin-top:2px}
+.memory-delete-confirm{
+  margin-top:10px;padding:12px;border:1px solid rgba(248,113,113,.65);
+  border-radius:12px;background:rgba(248,113,113,.1);line-height:1.65;
+  overflow-wrap:anywhere;
+}
+.memory-delete-confirm p{margin:0}
+.memory-delete-confirm .memory-actions{margin-top:10px}
+.memory-delete-confirm .btn{min-height:44px}
+.memory-delete-confirm .btn[disabled]{opacity:.65;cursor:wait}
+.memory-delete-error{
+  margin-top:8px !important;padding:9px 11px;border-radius:10px;
+  background:rgba(127,29,29,.45);color:#fecaca;font-weight:700;
+}
 .memory-empty{padding:16px 14px}
 .memory-empty p{margin:0 0 10px}
 .memory-empty .btn{min-height:44px}

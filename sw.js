@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v16";
+var SHELL_CACHE = "hq-shell-v17";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -34,6 +34,7 @@ var SHELL_ASSETS = [
   "./task-proposals.js",
   "./suggestion-requests.js",
   "./artifact-viewer.js",
+  "./artifact-registry.js",
   "./markdown.js",
   "./search.js",
   "./manifest.webmanifest",

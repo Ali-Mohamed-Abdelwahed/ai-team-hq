@@ -52,6 +52,8 @@
     "ali_rejected",
     "approved_task_created"
   ];
+  var ACTIVE_SEATS = ["muse", "gemini", "instinct", "instinct-2", "antigravity"];
+  var RETIRED_SEATS = ["chatgpt", "claude"];
   var GATE_CANDIDATES = ["muse", "instinct", "instinct-2", "antigravity"];
   var SECRET_PATTERNS = [
     /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i,
@@ -213,8 +215,9 @@
     }
     return "fnv1a64:" + hash.toString(16).padStart(16, "0");
   }
+  function isActiveSeat(seatId) { return ACTIVE_SEATS.indexOf(seatId) !== -1; }
   function seatConnected(seat) {
-    if (!seat || seat.enabled === false) return false;
+    if (!seat || !isActiveSeat(seat.id) || seat.enabled === false) return false;
     var status = seat.connectionStatus || seat.connection_status || seat.connection || "";
     return status === "connected";
   }
@@ -380,9 +383,10 @@
       true);
 
     var gateReviewerSeatId = chooseGateReviewer(p, seats);
-    var peopleOk = !!p.proposerSeatId && seatConnected(bySeat[p.proposerSeatId]) &&
-      !!p.executorSeatId && seatConnected(bySeat[p.executorSeatId]) &&
-      !!p.reviewerSeatId && seatConnected(bySeat[p.reviewerSeatId]) &&
+    var peopleOk = isActiveSeat(p.proposerSeatId) &&
+      seatConnected(bySeat[p.proposerSeatId]) &&
+      isActiveSeat(p.executorSeatId) && seatConnected(bySeat[p.executorSeatId]) &&
+      isActiveSeat(p.reviewerSeatId) && seatConnected(bySeat[p.reviewerSeatId]) &&
       p.executorSeatId !== p.reviewerSeatId && !!gateReviewerSeatId;
     check("executor_reviewer_independent", peopleOk,
       gateReviewerSeatId
@@ -533,6 +537,9 @@
     duplicateFingerprint: duplicateFingerprint,
     canonicalProposal: canonicalProposal,
     localContentHash: localContentHash,
+    ACTIVE_SEATS: ACTIVE_SEATS,
+    RETIRED_SEATS: RETIRED_SEATS,
+    isActiveSeat: isActiveSeat,
     seatConnected: seatConnected,
     chooseGateReviewer: chooseGateReviewer,
     validateProposal: validateProposal,

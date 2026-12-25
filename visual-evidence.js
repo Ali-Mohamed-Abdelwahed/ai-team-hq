@@ -267,7 +267,11 @@
       contains_secret_or_private: bool(field(
         "containsSecretOrPrivate", "contains_secret_or_private", false)),
       out_of_scope: text(field("outOfScope", "out_of_scope", ""), 2000),
-      do_not_touch: text(field("doNotTouch", "do_not_touch", ""), 2000)
+      do_not_touch: text(field("doNotTouch", "do_not_touch", ""), 2000),
+      frame_visible: bool(field("frameVisible", "frame_visible", false)),
+      edge_detail: text(field("edgeDetail", "edge_detail", ""), 2000),
+      inside_scope_detail: text(
+        field("insideScopeDetail", "inside_scope_detail", ""), 2000)
     };
   }
   function normalizeManifest(input) {
@@ -319,8 +323,100 @@
       contains_out_of_scope: primary.contains_out_of_scope,
       contains_secret_or_private: primary.contains_secret_or_private,
       out_of_scope: primary.out_of_scope,
-      do_not_touch: primary.do_not_touch
+      do_not_touch: primary.do_not_touch,
+      frame_visible: primary.frame_visible,
+      edge_detail: primary.edge_detail,
+      inside_scope_detail: primary.inside_scope_detail
     };
+  }
+  var VISUAL_EDGE_RE =
+    /حافة|حواف|إطار|frame|border|edge|clipping|clipped|cut\s*off|overflow|قص\s*جانبي|مقصوص|يُقص|لا\s+يُقص/i;
+  var VISUAL_OUTSIDE_RE =
+    /خارج\s+النطاق|outside\s+(the\s+)?scope|beyond\s+(the\s+)?crop|خارج\s+القص/i;
+  function concreteVisualDetail(detail) {
+    var value = String(detail || "").trim();
+    if (value.length < 18) return false;
+    if (!/[0-9٠-٩]|«|»|"|“|”|'|px|%|x\s*=|y\s*=|#[0-9a-f]{3,8}|\.(png|jpe?g)\b|زر|عنوان|نص|رقم|لون|أيقونة|شريط|بطاقة|حقل|قائمة|button|label|text|icon|card|field|menu/i
+        .test(value)) return false;
+    var generic = value
+      .replace(/الصورة|التصميم|الشكل|واضحة|واضح|جميل|جيد|تمام|ممتاز|رائع|لا\s+مشاكل|looks?\s+good|fine|clear|great|perfect/gi, "")
+      .replace(/[\s.,،؛:!?؟-]+/g, "");
+    return generic.length >= 8;
+  }
+  function validateVisualGoDetails(manifestInput, input) {
+    var manifest = normalizeManifest(manifestInput);
+    var images = manifest && manifest.images ? manifest.images : [];
+    input = input || {};
+    var raw = input.visual_details != null ? input.visual_details
+      : input.visualDetails != null ? input.visualDetails
+      : input.visual_detail != null ? input.visual_detail
+      : input.visualDetail;
+    var scope = String(input.visual_scope || input.visualScope ||
+      input.scope || "inside_scope").trim().toLowerCase();
+    var frameVisible = input.frame_visible === true ||
+      input.frameVisible === true || input.frame_visible === "true";
+    var entries = [];
+    if (Array.isArray(raw)) {
+      entries = raw.map(function (item) {
+        return typeof item === "string"
+          ? { detail: item }
+          : { sha256: String(item && (item.sha256 || item.visual_sha256) || "")
+                .toLowerCase(),
+              detail: String(item && (item.detail || item.visual_detail) || ""),
+              location: String(item && (item.location || item.scope) || "")
+                .toLowerCase(),
+              frame_visible: !!(item && (item.frame_visible === true ||
+                item.frameVisible === true)) };
+      });
+    } else if (typeof raw === "string") {
+      entries = raw.split(/\n|;|؛/).map(function (detail) {
+        return { detail: detail.trim() };
+      }).filter(function (entry) { return entry.detail; });
+    }
+    if (!images.length || entries.length < images.length) {
+      return { ok: false, error: "visual_detail_required",
+        detail: "Visual GO requires one specific, human-checkable detail inside the cropped scope for every image; a generic description alone is not evidence. Declare NO-GO/incomplete if that detail is absent." };
+    }
+    var required = images.map(function (image) { return image.sha256; });
+    if (entries.some(function (entry) {
+      return entry.sha256 && required.indexOf(entry.sha256) === -1;
+    })) {
+      return { ok: false, error: "visual_detail_digest_mismatch",
+        detail: "visual_details sha256 values must bind only to images in this manifest." };
+    }
+    for (var i = 0; i < images.length; i++) {
+      var image = images[i];
+      var entry = entries.find(function (candidate) {
+        return candidate.sha256 === image.sha256;
+      }) || entries[i];
+      var detail = String(entry.detail || "").trim();
+      if (!concreteVisualDetail(detail)) {
+        return { ok: false, error: "visual_detail_generic",
+          detail: "Visual GO detail for " + (image.filename || image.sha256) +
+            " is generic or too short; name a concrete text/number/button/position/color inside this exact image. This is human/president-checkable evidence, not automated pixel proof." };
+      }
+      if (VISUAL_OUTSIDE_RE.test(detail) ||
+          String(entry.location || scope) === "outside_scope") {
+        return { ok: false, error: "visual_out_of_scope_claim",
+          detail: "Visual GO cannot judge anything outside cropped_to_scope. Recapture with that area inside scope or declare NO-GO/incomplete." };
+      }
+      var edgeClaim = VISUAL_EDGE_RE.test(detail) ||
+        VISUAL_EDGE_RE.test(image.pixel_acceptance || "") ||
+        String(entry.location || scope) === "edge";
+      if (edgeClaim &&
+          !(image.frame_visible && concreteVisualDetail(image.edge_detail) &&
+            (frameVisible || entry.frame_visible) &&
+            String(entry.location || scope) === "edge")) {
+        return { ok: false, error: "visual_edge_unproven",
+          detail: "Visual GO on an edge/frame/clipping claim requires manifest frame_visible=true, a concrete edge_detail, review visual_scope=edge, frame_visible=true, and a concrete edge detail. Otherwise judge only inside scope or declare NO-GO/incomplete." };
+      }
+      entry.sha256 = image.sha256;
+      entry.detail = detail.slice(0, 1000);
+      entry.location = String(entry.location || scope || "inside_scope");
+    }
+    return { ok: true, details: entries.slice(0, images.length),
+      scope: scope, frame_visible: frameVisible,
+      limit: "Specific-detail form is checked; semantic pixel truth remains human/president verification, not automated proof." };
   }
   function imageErrors(image, index) {
     var errors = [];
@@ -431,6 +527,11 @@
         !image.cropped_to_scope || !image.secrets_hidden) {
       bad("visual_privacy_crop_required",
         "مرفوضة: قص/إخفاء ما خارج نطاق المهمة وأي سر/نافذة خاصة قبل الإرسال؛ أي ظاهر في الصورة يصبح جزءًا من السجل.");
+    }
+    if (VISUAL_EDGE_RE.test(image.pixel_acceptance || "") &&
+        !(image.frame_visible && concreteVisualDetail(image.edge_detail))) {
+      bad("visual_edge_unproven",
+        "معيار الحافة/الإطار/القص يحتاج frame_visible=true وedge_detail محددة داخل الإطار الظاهر؛ بلا ذلك لا GO على الحواف، احكم داخل النطاق فقط أو NO-GO صادق.");
     }
     if (!image.out_of_scope || image.out_of_scope.length < 3 ||
         !image.do_not_touch || image.do_not_touch.length < 3) {
@@ -566,7 +667,7 @@
     }
     lines.push(
       "visual_manifest_json: " + JSON.stringify(manifest),
-      "الصورة نفسها يجب أن تصلك عبر قناتك كمرفق بريد حقيقي لInstinct أو مدخل بصري لGemini؛ هذا النص وحده ليس رؤية. إن لم تصلك كل صورة فعلًا صرّح بعدم الوصول/الرؤية ولا تحكم GO بصريًا. المراجع يردد filename والأبعاد وvisual_sha256 لكل صورة رآها."
+      "الصورة نفسها يجب أن تصلك عبر قناتك كمرفق بريد حقيقي لInstinct أو مدخل بصري لGemini؛ هذا النص وحده ليس رؤية. إن لم تصلك كل صورة فعلًا صرّح بعدم الوصول/الرؤية ولا تحكم GO بصريًا. المراجع يردد filename والأبعاد وvisual_sha256 لكل صورة رآها، وvisual_detail محددة قابلة للفحص البشري/الرئيس داخل cropped_to_scope لكل صورة؛ الوصف العام وحده مرفوض. حكم الحواف/الإطار يحتاج frame_visible وedge_detail وvisual_scope=edge، وما خارج النطاق لا يُحكم عليه GO. فحص الصيغة لا يثبت آليًا صدق تفصيلة البكسل."
     );
     return lines;
   }
@@ -623,7 +724,9 @@
     sourceLabel: sourceLabel,
     notificationLines: notificationLines,
     parseManifestFromBody: parseManifestFromBody,
-    requiredDigests: requiredDigests
+    requiredDigests: requiredDigests,
+    concreteVisualDetail: concreteVisualDetail,
+    validateVisualGoDetails: validateVisualGoDetails
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   global.HQVisualEvidence = api;
