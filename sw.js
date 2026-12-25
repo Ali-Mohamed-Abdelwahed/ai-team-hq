@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v5";
+var SHELL_CACHE = "hq-shell-v6";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
