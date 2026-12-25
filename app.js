@@ -824,9 +824,12 @@
       var open = openTasksIn(p.id);
       var last = lastActivityIn(p.id);
       return '<button type="button" class="room-btn' + (p.id === state.roomId ? " is-active" : "") +
-        '" data-room="' + esc(p.id) + '" title="' + esc(p.name + (p.status ? " — " + p.status : "")) + '">' +
+        '" data-room="' + esc(p.id) + '" aria-label="' +
+        esc(p.name + "، " + open + " مهمة مفتوحة") + '" title="' +
+        esc(p.name + (p.status ? " — " + p.status : "")) + '">' +
         '<span class="room-btn-main"><span class="room-name">' + esc(p.name) + '</span>' +
-        '<span class="room-count">' + open + " مهمة مفتوحة</span></span>" +
+        '<span class="room-count" aria-hidden="true"><span class="room-count-number">' +
+        open + '</span><span class="room-count-label"> مهمة مفتوحة</span></span></span>' +
         '<span class="room-meta">' + esc(p.status || "") +
         (last ? " · آخر نشاط " + esc(last) : "") + "</span></button>";
     }).join("");
@@ -1512,7 +1515,8 @@
     var count = $("roomFilesCount");
     if (!btn || !count) return;
     var classified = roomArtifactClassification();
-    count.textContent = "معتمد " + classified.counts.applied;
+    count.innerHTML = '<span class="room-files-count-label">معتمد</span>' +
+      '<span class="room-files-count-number">' + classified.counts.applied + "</span>";
     count.hidden = false;
     btn.setAttribute("aria-label",
       "ملفات الغرفة، المعتمد المطبق " + classified.counts.applied +
@@ -1582,7 +1586,7 @@
       var registryText = classified.registryStatus === "loading"
         ? "بقرأ سجل ملفات الغرفة…"
         : classified.registryStatus === "ready"
-          ? "سجل الغرفة مفعّل: «المعتمد المطبق» من مؤشر السجل فقط، و«كل الملفات» يجمع نسخ السجل وبطاقات غير مستوردة بلا تكرار."
+          ? "سجل الغرفة مفعّل."
           : classified.registryMessage || "";
       registryStatus.textContent = registryText;
       registryStatus.hidden = !registryText;
@@ -1593,13 +1597,13 @@
     appliedList.innerHTML = classified.applied.length
       ? classified.applied.map(roomFileItemHtml).join("")
       : '<div class="room-files-empty"><p class="empty">' +
-        "لا نسخة معتمدة مطبقة في الغرفة دي بعد. الدخول هنا يشترط أصلًا كاملًا مستوردًا في سجل الغرفة، وحكم GO أحدث مسجلًا ومطابقًا للمرجع والنسخة والبصمة، ومؤشر applied في السجل نفسه؛ بطاقة المهمة أو الحكم في الشات وحده لا يكفي." +
+        "لا نسخة معتمدة مطبقة بعد. تظهر هنا بعد استيراد الأصل الكامل وحكم GO مطابق وتفعيل مؤشر applied؛ بطاقة المهمة أو حكم الشات وحده لا يكفي." +
         '</p><button type="button" class="btn btn-ghost-light room-files-show-all" ' +
         'data-room-files-show-all>عرض كل الملفات (' +
         classified.counts.all + ")</button></div>";
     allList.innerHTML = classified.all.length
       ? classified.all.map(roomFileItemHtml).join("")
-      : '<p class="empty">لا ملفات نتائج مهام في الغرفة دي بعد. لما عضو يسلّم نتيجة بمرجع ونسخة، هتظهر هنا باسم قصير وحالة صريحة.</p>';
+      : '<p class="empty">لا ملفات في الغرفة دي بعد. نتائج المهام هتظهر هنا باسم قصير وحالة صريحة.</p>';
     selectRoomFilesTab(roomFilesTab, false);
     if (dialog && dialog.open && activeInside &&
         !dialog.contains(document.activeElement)) {

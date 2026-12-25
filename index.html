@@ -43,15 +43,15 @@
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark" aria-hidden="true"><i></i><i></i></span>
-    <span>مقر فريق AI<small>Agents Live Chat · اكتب مرة واحدة وكل عضو يرد من تخصصه</small></span>
+    <span class="brand-name">مقر فريق AI<small>Agents Live Chat · اكتب مرة واحدة وكل عضو يرد من تخصصه</small></span>
   </div>
   <div class="top-actions">
     <span class="mode-badge" id="modeBadge" hidden></span>
     <span class="user-email" id="userEmail" dir="ltr" hidden></span>
-    <button class="btn btn-ghost-light" id="searchBtn" type="button" title="بحث في رسائل كل الغرف (Ctrl+K)">بحث</button>
+    <button class="btn btn-ghost-light" id="searchBtn" type="button" aria-label="بحث في رسائل كل الغرف" title="بحث في رسائل كل الغرف (Ctrl+K)">بحث</button>
     <span class="pwa-status" id="pwaStatus" role="status" aria-live="polite" hidden></span>
-    <button class="btn btn-ghost-light" id="pwaUpdateBtn" type="button" hidden>تحديث جاهز — طبّقه</button>
-    <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" hidden>تثبيت المقر</button>
+    <button class="btn btn-ghost-light pwa-update-btn" id="pwaUpdateBtn" type="button" aria-label="تحديث جاهز، طبّقه" hidden><span class="label-full">تحديث جاهز — طبّقه</span><span class="label-short" aria-hidden="true">تحديث</span></button>
+    <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" aria-label="تثبيت المقر" hidden><span class="label-full">تثبيت المقر</span><span class="label-short" aria-hidden="true">تثبيت</span></button>
     <details class="top-more">
       <summary class="btn btn-ghost-light" aria-label="أدوات إضافية">المزيد</summary>
       <div class="top-more-menu">
@@ -215,13 +215,13 @@
 
     <section class="chat-panel" id="chatMain" aria-label="الشات الجماعي">
       <div class="chat-head">
-        <button class="btn btn-ghost-light btn-small sidebar-toggle" id="sidebarToggleBtn" type="button" aria-expanded="true" title="فتح أو قفل الشريط الجانبي (Ctrl+B)">☰ الغرف</button>
+        <button class="btn btn-ghost-light btn-small sidebar-toggle" id="sidebarToggleBtn" type="button" aria-expanded="true" aria-label="فتح أو قفل قائمة الغرف" title="فتح أو قفل الشريط الجانبي (Ctrl+B)"><span aria-hidden="true">☰</span><span class="label-full"> الغرف</span></button>
         <div class="chat-head-title">
           <h1 id="roomTitle">المجلس العام</h1>
           <p id="roomDesc"></p>
         </div>
         <span class="chat-head-actions">
-          <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة، المعتمد المطبق 0، كل الملفات 0">📁 ملفات الغرفة · <span class="room-files-count" id="roomFilesCount">معتمد 0</span></button>
+          <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة، المعتمد المطبق 0، كل الملفات 0"><span class="room-files-icon" aria-hidden="true">📁</span><span class="label-full">ملفات الغرفة</span><span class="label-short" aria-hidden="true">ملفات</span><span class="room-files-count" id="roomFilesCount"><span class="room-files-count-label">معتمد</span><span class="room-files-count-number">0</span></span></button>
           <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
           <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
         </span>
@@ -261,7 +261,7 @@
             </div>
             <div class="chat-attach-side">
               <button class="btn btn-attach" id="chatAttachBtn" type="button" aria-label="إرفاق صورة أو فيديو أو ملف" title="إرفاق صورة/فيديو/ملف: حتى 3 مرفقات وإجمالي 25MB">📎<span>إرفاق</span></button>
-              <span class="chat-attach-hint">الصق سكرين بـCtrl+V أو اسحب ملف هنا</span>
+              <span class="chat-attach-hint"><span class="label-full">الصق سكرين بـCtrl+V أو اسحب ملف هنا</span><span class="label-short" aria-hidden="true">حتى 3 مرفقات</span></span>
             </div>
             <input id="chatAttachFiles" type="file" class="sr-only" multiple
               accept=".png,.jpg,.jpeg,.mp4,.webm,.mov,.pdf,.txt,.md,.csv,.json,.docx,.xlsx,.pptx,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,application/pdf,text/plain,text/markdown,text/csv,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -277,7 +277,7 @@
           </div>
           <p class="chat-attach-status" id="chatAttachStatus" role="status" aria-live="polite" hidden></p>
           <details class="visual-fallback" id="visualFallback">
-            <summary>بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</summary>
+            <summary aria-label="رفع بصري احتياطي: Muse يرفع افتراضيًا، ورفع Ali fallback بعد 3 محاولات فاشلة موثقة"><span class="label-full">بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</span><span class="label-short" aria-hidden="true">بصري fallback</span></summary>
             <div class="visual-fallback-body">
               <p class="visual-privacy-warning"><b>خصوصية:</b> لا ترفع بنفسك إلا لو Muse وثّق 3 محاولات مختلفة فشلت وطلب سكرينًا محدد الشاشة والـviewport والحالة. قبل الإرسال قص/اخفِ ما خارج نطاق المهمة وأي سر أو نافذة خاصة؛ أي شيء ظاهر في الصورة يصبح جزءًا من السجل.</p>
               <label>سجل محاولات Muse الفاشلة (سطر لكل محاولة: وقت ISO | الطريقة | السبب)
@@ -291,8 +291,8 @@
             </div>
           </details>
           <div class="composer-actions">
-            <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button">حزمة تسليم من الرسالة</button>
-            <button class="btn btn-report" id="reportBtn" type="button" title="طلب تقرير عن المحادثة السابقة (Alt+T)">📋 طلب تقرير عن المحادثة السابقة</button>
+            <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button" aria-label="حزمة تسليم من الرسالة"><span class="label-full">حزمة تسليم من الرسالة</span><span class="label-short" aria-hidden="true">حزمة</span></button>
+            <button class="btn btn-report" id="reportBtn" type="button" aria-label="طلب تقرير عن المحادثة السابقة" title="طلب تقرير عن المحادثة السابقة (Alt+T)"><span class="label-full">📋 طلب تقرير عن المحادثة السابقة</span><span class="label-short" aria-hidden="true">📋 تقرير</span></button>
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
@@ -950,23 +950,27 @@
   <p class="hint" id="chatImageMeta"></p>
 </dialog>
 
-<dialog id="roomFilesDialog" class="room-files-dialog" aria-labelledby="roomFilesTitle" aria-describedby="roomFilesHint">
+<dialog id="roomFilesDialog" class="room-files-dialog" aria-labelledby="roomFilesTitle" aria-describedby="roomFilesSummary">
   <div class="room-files-head">
-    <div>
+    <div class="room-files-heading">
       <h3 id="roomFilesTitle">ملفات الغرفة</h3>
-      <p id="roomFilesHint" class="room-files-hint">مكانان للغرفة الحالية فقط: المعتمد المطبق من مؤشر سجل الغرفة وحده لأصل كامل وحكم GO أحدث مطابق، وكل الملفات لنسخ السجل وبطاقات المهام غير المستوردة بلا تكرار. الأحدث نشاطًا فوق، ودوس اسم الملف لعرضه داخل المقر.</p>
+      <p id="roomFilesSummary" class="room-files-summary">المعتمد المطبق أولًا، وكل ملفات الغرفة بلا تكرار. دوس اسم الملف لعرضه.</p>
     </div>
-    <button class="btn btn-ghost-light" id="roomFilesClose" type="button" aria-label="إغلاق ملفات الغرفة">إغلاق ✕</button>
+    <button class="btn btn-ghost-light room-files-close" id="roomFilesClose" type="button" aria-label="إغلاق ملفات الغرفة">✕</button>
   </div>
-  <p id="roomFilesRegistryStatus" class="room-files-registry-status" role="status" hidden></p>
   <div class="room-files-tabs" role="tablist" aria-label="أماكن ملفات الغرفة">
     <button class="room-files-tab" id="roomFilesAppliedTab" type="button" role="tab" aria-selected="true" aria-controls="roomFilesAppliedPanel" tabindex="0">المعتمد المطبق <span id="roomFilesAppliedCount">(0)</span></button>
     <button class="room-files-tab" id="roomFilesAllTab" type="button" role="tab" aria-selected="false" aria-controls="roomFilesAllPanel" tabindex="-1">كل الملفات <span id="roomFilesAllCount">(0)</span></button>
   </div>
-  <section id="roomFilesAppliedPanel" role="tabpanel" aria-labelledby="roomFilesAppliedTab">
+  <details class="room-files-help">
+    <summary>كيف يعمل السجل؟</summary>
+    <p id="roomFilesHint" class="room-files-hint">مكانان للغرفة الحالية فقط: «المعتمد المطبق» من مؤشر سجل الغرفة وحده لأصل كامل وحكم GO أحدث مطابق، و«كل الملفات» لنسخ السجل وبطاقات المهام غير المستوردة بلا تكرار. الأحدث نشاطًا فوق.</p>
+  </details>
+  <p id="roomFilesRegistryStatus" class="room-files-registry-status" role="status" hidden></p>
+  <section class="room-files-panel" id="roomFilesAppliedPanel" role="tabpanel" aria-labelledby="roomFilesAppliedTab">
     <div id="roomFilesAppliedList" class="room-files-list"></div>
   </section>
-  <section id="roomFilesAllPanel" role="tabpanel" aria-labelledby="roomFilesAllTab" hidden>
+  <section class="room-files-panel" id="roomFilesAllPanel" role="tabpanel" aria-labelledby="roomFilesAllTab" hidden>
     <div id="roomFilesList" class="room-files-list"></div>
   </section>
 </dialog>
