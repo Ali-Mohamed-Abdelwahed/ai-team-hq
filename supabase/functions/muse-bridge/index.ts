@@ -36,12 +36,51 @@
 //   POST { action: "fail", delivery_id, error, seat_id? }
 //     تعليم تسليم pending/processing فاشلًا بسبب آمن مختصر.
 //
+//   POST { action: "originate", room_id, body, idempotency_key?,
+//          seat_id: "muse" }
+//     بدء رسالة فريق من كرسي Muse نفسه، لا من حساب Ali ولا باسم
+//     عضو آخر. لكرسي muse وحده؛ Instinct ١/٢ وAntigravity يُرفضون
+//     403 حتى بسرهم الصحيح. المرسل يثبته الجسر agent/muse/Muse،
+//     وأي حقول sender/recipients/mentions/session/exchange من
+//     العميل تُرفض. المنشن بنفس parseAgentMentions في reply مع
+//     استبعاد Muse، والتسليمات من trigger الحالي وحده (غير
+//     المتصل unconnected بصدق)، وGemini يُنبَّه خادميًا إن ذُكر.
+//     لا بطاقة مهمة ولا اعتماد Ali ولا فعل خارجي في هذا المسار.
+//     idempotency_key UUID اختياري يصبح معرّف الرسالة نفسه، فإعادة
+//     المحاولة بالمفتاح والنص والغرفة أنفسهم ترجع الرسالة القائمة
+//     بلا نسخة ثانية، واختلاف المحتوى بالمفتاح نفسه 409. حد طول
+//     ٨٠٠٠ حرف وحد معدل ٥ رسائل بدء في الدقيقة من سجل messages
+//     نفسه بلا جدول جديد؛ الفحص والإدخال ليسا معاملة واحدة، فقد
+//     تتجاوز نداءات متزامنة الحد قليلًا، لكن مفتاح التكرار ذري
+//     بقيد المعرّف الأساسي. رسالة البدء بمنشن تُحسب تبادلًا في
+//     جلسة الأعضاء: تنضم للجلسة النشطة بعدّها الحالي أو تبدأ
+//     جلسة بعدّ ١، ويُرفض البدء إن كان سيبلغ ١٢ لأن trigger
+//     عندها ينهي الجلسة ولا يولّد تسليمات. بلا منشن هي إعلان
+//     في الغرفة فقط ولا تفتح جلسة ولا تسليمات.
+//
 // بوابة اعتماد المهمة الواحدة (supabase/task-approvals.sql):
 //   POST { action: "task_claim", task_id, lease_seconds?, seat_id? }
 //   POST { action: "task_submit", task_id, claim_version,
-//          artifact_ref, artifact_version, result_summary?, seat_id? }
+//          artifact_ref, artifact_version, artifact_digest,
+//          artifact_manifest?, result_summary?, seat_id? }
+//   POST { action: "review_package_generate", task_id,
+//          packet_text | packet, seat_id? }
 //   POST { action: "task_review", task_id, decision: "go"|"no_go",
-//          artifact_ref, artifact_version, note?, seat_id? }
+//          artifact_ref, artifact_version, artifact_digest,
+//          package_id, package_digest, packet_text?, note?, seat_id? }
+// artifact_digest بصمة sha256 لمحتوى فعلي أو manifest قانوني
+// (مفاتيح مرتبة، UTF-8، سطور LF)؛ إن أُرسل artifact_manifest
+// أعاد الجسر حساب بصمته ورفض اختلافها artifact_digest_mismatch.
+// Antigravity بصمة manifestه في artifact_version أصلًا فتُعتمد
+// بصمةً إن غاب الحقل. توليد الحزمة يسجل حدث
+// review_package_generated خادميًا ويرجع package_id وبصمة النص
+// القانوني وترويسة تسجيل خارج النص؛ منفذ النتيجة لا يولدها.
+// المراجعة تردد بصمة المحتوى والحزمة حرفيًا: غير المسجلة
+// review_package_not_registered، والمعدلة بعد التوليد (بصمة
+// packet_text المعاد حسابها أو package_digest مختلف عن الحدث)
+// review_package_digest_mismatch، والسابقة لإعادة تسليم/نطاق
+// review_package_stale. نسخة قديمة بلا بصمة لا تُغلق: إعادة
+// تسليم نفس المرجع/النسخة مع البصمة هي مسار التوافق الوحيد.
 // seat المنفذ/المراجع هو الكرسي الذي طابق سره الطلب، لا أي حقل
 // executor/reviewer يدعيه العميل. RPCs ذرية بقفل صف في Postgres:
 // لا استلام لمهمة تنفيذ قبل اعتماد Ali لنسخة نطاقها الحالية، لا
@@ -76,6 +115,25 @@
 // تحقق آلي صارم أولًا، ثم مراجعة الرئيس Muse أو نائب مستقل إن كان
 // المقترح Muse/تعارض الرئيس، مربوطة بالنسخة وبصمة المحتوى. بعد
 // التمرير فقط يظهر عند Ali؛ اعتماده يحوّله ذريًا لمهمة واحدة.
+//
+// توزيع مهام الرئيس (supabase/president-task-distribution.sql):
+//   POST { action: "distribute_internal", client_request_id, task,
+//          seat_id: "muse" }
+//   POST { action: "distribute_execution_proposal",
+//          client_request_id, task, seat_id: "muse" }
+//   POST { action: "distribute_update_scope", task_id,
+//          expected_scope_version, task, seat_id: "muse" }
+//   POST { action: "distribute_reassign", task_id,
+//          expected_scope_version, executor_seat_id,
+//          reviewer_seat_id, reason, seat_id: "muse" }
+//   POST { action: "distribute_cancel", task_id,
+//          expected_scope_version, reason, seat_id: "muse" }
+// الداخلية الآمنة وحدها توزع مباشرة من Muse لعضو متصل ومراجع
+// مستقل وتظهر distributed_by=muse مع تنبيه رسالة Muse للمنفذ
+// والمراجع. التنفيذية اقتراح حالي ببوابة نائب مستقل ثم اعتماد Ali
+// وحده، غير قابلة للاستلام قبلها وMuse لا يعتمدها. تعديل النطاق
+// يرفع scope_version ويبطل GO/الاعتماد ويوقف claim؛ إعادة الإسناد
+// والإلغاء قبل الاستلام فقط وبأدلة، ولا حذف تاريخ بعد الاستلام.
 //
 // سجل الأدلة الخام (supabase/task-evidence.sql): كل محاولة
 // task_claim/task_submit/task_review مصادق عليها تُسجل بعد معرفة
@@ -181,6 +239,11 @@ function resolveSeat(body: any) {
 const MAX_ATTEMPTS = 5;
 const STALE_PROCESSING_MS = 10 * 60 * 1000;
 const MAX_REPLY_CHARS = 8000;
+const MAX_ORIGINATE_CHARS = 8000;
+const ORIGINATE_RATE_LIMIT = 5;
+const ORIGINATE_RATE_WINDOW_MS = 60 * 1000;
+const ORIGINATE_ROUTING_STATUS = "رسالة بدأها Muse عبر الجسر";
+const AGENT_EXCHANGE_CAP = 12;
 
 export function safeErrorMessage(err: unknown, secrets: string[] = []): string {
   const e: any = err as any;
@@ -1270,23 +1333,8 @@ async function handleReply(
     if (finalized) {
       // منشن أي كرسي يخدمه الجسر لـGemini يصحّيه من الخادم مباشرة،
       // لا انتظار لمتصفح Ali، سواء كان الرادّ Muse أو أي Instinct.
-      const parsed = parsedMentions;
-      if (parsed.recipients.includes("gemini") && env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
-        try {
-          const doFetch = fetchFn || fetch;
-          await doFetch(env.SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/dispatch-gemini", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
-              apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-            },
-            body: JSON.stringify({ message_id: reply.id }),
-          });
-        } catch (err) {
-          // التسليم pending باقٍ في الطابور ويُسترد، فلا ندّعي تنبيهًا لم يحدث.
-        }
-      }
+      await dispatchGeminiIfMentioned(
+        env, fetchFn, reply.id, parsedMentions.recipients);
       return jsonResponse({
         ok: true,
         delivery_id: delivery.id,
@@ -1341,6 +1389,300 @@ async function handleReply(
     reply_message_id: reply.id,
     retry_reply_to_finalize: !marker.error && !!(marker.data && marker.data.length),
   }, 500);
+}
+
+// تنبيه Gemini الخادمي المشترك بين reply وoriginate: التسليم نفسه
+// يصنعه trigger قاعدة البيانات؛ هنا فقط استدعاء dispatch-gemini إن
+// كان Gemini من المستلمين. النتيجة وصف صادق لحالة الاستدعاء، لا
+// ادعاء أن Gemini رد؛ فشل الاستدعاء يترك التسليم pending في الطابور.
+async function dispatchGeminiIfMentioned(
+  env: any,
+  fetchFn: any,
+  messageId: string,
+  recipients: string[],
+): Promise<string> {
+  if (!recipients.includes("gemini")) return "not_mentioned";
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return "not_configured";
+  }
+  try {
+    const doFetch = fetchFn || fetch;
+    const res = await doFetch(
+      env.SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/dispatch-gemini",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+        },
+        body: JSON.stringify({ message_id: messageId }),
+      },
+    );
+    if (res && typeof res.status === "number" && res.status >= 400) {
+      return "failed";
+    }
+    return "requested";
+  } catch (err) {
+    return "failed";
+  }
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORIGINATE_FORBIDDEN_FIELDS = [
+  "sender_type", "sender_seat_id", "sender_name", "recipients",
+  "mentions", "agent_session_id", "agent_exchange", "routing_status",
+];
+
+async function originateDeliveries(admin: any, messageId: string) {
+  const { data, error } = await admin.from("message_deliveries")
+    .select("seat_id,status,adapter,exchange_no")
+    .eq("message_id", messageId)
+    .order("seat_id", { ascending: true });
+  if (error) throw error;
+  return data || [];
+}
+
+// بدء رسالة من Muse الرئيس. لا يقرأ تسليمًا ولا يحتاج واحدًا، لكنه
+// ليس باب انتحال: الكرسي مثبت muse في المعالج والمرسل مثبت في
+// الإدخال، والمستلمون من منشن النص وحده. لا يمس tasks ولا قرارات
+// Ali ولا أي نظام خارجي؛ أقصى أثره رسالة وتسليمات أعضاء بالتريجر.
+async function handleOriginate(
+  admin: any,
+  seat: any,
+  body: any,
+  secrets: string[],
+  env: any = {},
+  fetchFn: any = null,
+  now: Date = new Date(),
+): Promise<Response> {
+  if (seat.id !== "muse") {
+    return jsonResponse({
+      ok: false,
+      error: "originate_muse_only",
+      detail: "Only the muse seat may originate a team message; other seats reply to deliveries addressed to them.",
+    }, 403);
+  }
+  for (const field of ORIGINATE_FORBIDDEN_FIELDS) {
+    if (body && Object.prototype.hasOwnProperty.call(body, field)) {
+      return jsonResponse({
+        ok: false,
+        error: "originate_sender_fields_forbidden",
+        detail: `Field ${field} is set by the bridge, not the caller.`,
+      }, 400);
+    }
+  }
+  const roomId = String(body?.room_id || "").trim();
+  const projectId = String(body?.project_id || "").trim();
+  if (roomId && projectId && roomId !== projectId) {
+    return jsonResponse({ ok: false, error: "room_id_mismatch" }, 400);
+  }
+  const targetRoomId = roomId || projectId;
+  if (!targetRoomId || targetRoomId.length > 120) {
+    return jsonResponse({ ok: false, error: "room_id_required" }, 400);
+  }
+  const text = typeof body?.body === "string" ? body.body.trim() : "";
+  if (!text || text.length > MAX_ORIGINATE_CHARS) {
+    return jsonResponse({
+      ok: false,
+      error: "invalid_originate_body",
+      detail: `body must be 1..${MAX_ORIGINATE_CHARS} characters after trimming`,
+    }, 400);
+  }
+  const rawKey = body?.idempotency_key;
+  const idempotencyKey = rawKey === undefined || rawKey === null ||
+      String(rawKey).trim() === ""
+    ? ""
+    : String(rawKey).trim().toLowerCase();
+  if (idempotencyKey && !UUID_RE.test(idempotencyKey)) {
+    return jsonResponse({
+      ok: false,
+      error: "invalid_idempotency_key",
+      detail: "idempotency_key must be a UUID; reuse the same key when retrying the same message.",
+    }, 400);
+  }
+
+  const { data: room, error: roomError } = await admin.from("projects")
+    .select("id").eq("id", targetRoomId).maybeSingle();
+  if (roomError) {
+    return jsonResponse({
+      ok: false,
+      error: "originate_room_lookup_failed",
+      detail: safeErrorMessage(roomError, secrets),
+    }, 500);
+  }
+  if (!room) {
+    return jsonResponse({ ok: false, error: "room_not_found" }, 404);
+  }
+
+  const parsedMentions = parseAgentMentions(text, "muse");
+
+  // إعادة محاولة بمفتاح معروف ترجع الرسالة القائمة قبل حد المعدل،
+  // بشرط تطابق الغرفة والنص والمستلمين والمرسل؛ أي اختلاف بالمفتاح
+  // نفسه تعارض صريح لا كتابة فوق رسالة قائمة ولا انتحال لها.
+  if (idempotencyKey) {
+    const { data: existing, error: existingError } = await admin
+      .from("messages").select("*").eq("id", idempotencyKey).maybeSingle();
+    if (existingError) {
+      return jsonResponse({
+        ok: false,
+        error: "originate_idempotency_lookup_failed",
+        detail: safeErrorMessage(existingError, secrets),
+      }, 500);
+    }
+    if (existing) {
+      const sameRecipients = JSON.stringify(existing.recipients || []) ===
+        JSON.stringify(parsedMentions.recipients);
+      if (existing.project_id !== targetRoomId ||
+          existing.sender_type !== "agent" ||
+          existing.sender_seat_id !== "muse" ||
+          existing.routing_status !== ORIGINATE_ROUTING_STATUS ||
+          existing.body !== text || !sameRecipients) {
+        return jsonResponse({
+          ok: false,
+          error: "idempotency_conflict",
+          detail: "idempotency_key already identifies a different message.",
+        }, 409);
+      }
+      return jsonResponse({
+        ok: true,
+        already_originated: true,
+        message_id: existing.id,
+        room_id: existing.project_id,
+        sender_seat_id: "muse",
+        recipients: parsedMentions.recipients,
+        mentions: parsedMentions.mentions,
+        deliveries: await originateDeliveries(admin, existing.id),
+        gemini_dispatch: "not_repeated",
+      });
+    }
+  }
+
+  // حد معدل من سجل الرسائل نفسه: رسائل البدء وحدها موسومة بحالة
+  // التوجيه هذه، فلا جدول ولا SQL جديد. سباق نداءات متزامنة قد
+  // يتجاوز الحد قليلًا لأن الفحص والإدخال ليسا معاملة واحدة.
+  const windowStart = new Date(now.getTime() - ORIGINATE_RATE_WINDOW_MS)
+    .toISOString();
+  const recent = await admin.from("messages")
+    .select("id", { count: "exact", head: true })
+    .eq("sender_seat_id", "muse")
+    .eq("routing_status", ORIGINATE_ROUTING_STATUS)
+    .gte("created_at", windowStart);
+  if (recent.error) {
+    return jsonResponse({
+      ok: false,
+      error: "originate_rate_lookup_failed",
+      detail: safeErrorMessage(recent.error, secrets),
+    }, 500);
+  }
+  if ((recent.count || 0) >= ORIGINATE_RATE_LIMIT) {
+    return jsonResponse({
+      ok: false,
+      error: "originate_rate_limited",
+      detail: `At most ${ORIGINATE_RATE_LIMIT} originated messages per minute.`,
+      retry_after_seconds: 60,
+    }, 429);
+  }
+
+  // تفاعل سقف جلسة الأعضاء: بلا منشن إعلان فقط. بمنشن تنضم الرسالة
+  // للجلسة النشطة في الغرفة بعدّها التالي، أو تبدأ جلسة بعدّ ١ عبر
+  // trigger. بلوغ ١٢ هنا يعني أن trigger سينهي الجلسة بلا تسليمات،
+  // فنرفض قبل الإدخال بدل رسالة تدعي تنبيهًا لم يحدث.
+  let agentSessionId: string | null = null;
+  let agentExchange = 0;
+  if (parsedMentions.recipients.length) {
+    const { data: session, error: sessionError } = await admin
+      .from("agent_sessions")
+      .select("id,status,exchange_count")
+      .eq("project_id", targetRoomId)
+      .eq("status", "active")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (sessionError) {
+      return jsonResponse({
+        ok: false,
+        error: "originate_session_lookup_failed",
+        detail: safeErrorMessage(sessionError, secrets),
+      }, 500);
+    }
+    if (session) {
+      agentSessionId = session.id;
+      agentExchange = Math.max(0, Number(session.exchange_count) || 0) + 1;
+      if (agentExchange >= AGENT_EXCHANGE_CAP) {
+        return jsonResponse({
+          ok: false,
+          error: "originate_exchange_cap",
+          detail: "The active agent session has reached the 12-reply cap; Ali must start a new exchange.",
+        }, 409);
+      }
+    } else {
+      agentExchange = 1;
+    }
+  }
+
+  const insertRow: any = {
+    project_id: targetRoomId,
+    sender_type: "agent",
+    sender_seat_id: "muse",
+    sender_name: "Muse",
+    body: text,
+    recipients: parsedMentions.recipients,
+    mentions: parsedMentions.mentions,
+    routing_status: ORIGINATE_ROUTING_STATUS,
+    agent_session_id: agentSessionId,
+    agent_exchange: agentExchange,
+  };
+  if (idempotencyKey) insertRow.id = idempotencyKey;
+  const { data: message, error: insertError } = await admin
+    .from("messages").insert(insertRow).select().single();
+  if (insertError) {
+    // سباق إعادة محاولة بالمفتاح نفسه: قيد المعرّف الأساسي حسمه،
+    // والرسالة الفائزة هي النتيجة إن طابقت الطلب.
+    if (idempotencyKey) {
+      const { data: raced } = await admin.from("messages")
+        .select("*").eq("id", idempotencyKey).maybeSingle();
+      if (raced && raced.project_id === targetRoomId &&
+          raced.sender_type === "agent" &&
+          raced.sender_seat_id === "muse" &&
+          raced.routing_status === ORIGINATE_ROUTING_STATUS &&
+          raced.body === text) {
+        return jsonResponse({
+          ok: true,
+          already_originated: true,
+          message_id: raced.id,
+          room_id: raced.project_id,
+          sender_seat_id: "muse",
+          recipients: parsedMentions.recipients,
+          mentions: parsedMentions.mentions,
+          deliveries: await originateDeliveries(admin, raced.id),
+          gemini_dispatch: "not_repeated",
+        });
+      }
+    }
+    return jsonResponse({
+      ok: false,
+      error: "originate_insert_failed",
+      detail: safeErrorMessage(insertError, secrets),
+    }, 500);
+  }
+
+  const deliveries = await originateDeliveries(admin, message.id);
+  const geminiDispatch = await dispatchGeminiIfMentioned(
+    env, fetchFn, message.id, parsedMentions.recipients);
+  return jsonResponse({
+    ok: true,
+    message_id: message.id,
+    room_id: targetRoomId,
+    sender_seat_id: "muse",
+    recipients: parsedMentions.recipients,
+    mentions: parsedMentions.mentions,
+    agent_session_id: message.agent_session_id || agentSessionId,
+    agent_exchange: agentExchange,
+    deliveries,
+    gemini_dispatch: geminiDispatch,
+  });
 }
 
 async function handleFail(
@@ -1533,6 +1875,13 @@ const TASK_RPC_ERROR_STATUS: Record<string, number> = {
   claim_lease_expired: 409,
   artifact_missing: 409,
   review_artifact_version_mismatch: 409,
+  artifact_digest_required: 409,
+  artifact_digest_mismatch: 409,
+  review_package_not_registered: 409,
+  review_package_digest_mismatch: 409,
+  review_package_stale: 409,
+  review_package_generator_is_executor: 409,
+  review_already_decided: 409,
   task_not_assigned_to_antigravity: 409,
   antigravity_execution_scope_required: 409,
   antigravity_scope_changed: 409,
@@ -1547,14 +1896,14 @@ const TASK_RPC_ERROR_STATUS: Record<string, number> = {
 
 function parseTaskRpcError(err: any, secrets: string[]) {
   const raw = String(err?.message || err?.details || err || "");
-  if (/claim_hq_task|submit_hq_task_artifact|review_hq_task|next_hq_tasks_for_antigravity|claim_hq_task_for_antigravity|PGRST202|does not exist|schema cache/i.test(raw)) {
+  if (/claim_hq_task|submit_hq_task_artifact|review_hq_task|register_hq_review_package|next_hq_tasks_for_antigravity|claim_hq_task_for_antigravity|PGRST202|does not exist|schema cache/i.test(raw)) {
     return {
       status: 503,
       errorCode: "task_approvals_migration_required",
       body: {
         ok: false,
         error: "task_approvals_migration_required",
-        detail: "Apply supabase/task-approvals.sql before task claim/submit/review; no task state was changed by the bridge.",
+        detail: "Apply supabase/task-approvals.sql and supabase/artifact-digest-review-package.sql before task claim/submit/review; no task state was changed by the bridge.",
       },
     };
   }
@@ -1582,6 +1931,7 @@ function evidenceSummary(attempt: any, outcome: string, errorCode: string): stri
   if (attempt.summaryOverride) return String(attempt.summaryOverride).slice(0, 500);
   const actionLabel = attempt.action === "claim" ? "استلام مهمة"
     : attempt.action === "submit" ? "تسليم نتيجة مهمة"
+    : attempt.action === "review_package_generated" ? "توليد حزمة مراجعة"
     : "مراجعة مهمة";
   if (outcome === "rejected") {
     return `${actionLabel} رُفضت بالكود ${errorCode}.`;
@@ -1590,9 +1940,12 @@ function evidenceSummary(attempt: any, outcome: string, errorCode: string): stri
     return `${actionLabel} نجحت بقفل lease ${attempt.leaseSeconds || 3600} ثانية.`;
   }
   if (attempt.action === "submit") {
-    return `${actionLabel} نجحت بمرجع ونسخة artifact المسجلين في الحدث.`;
+    return `${actionLabel} نجحت بمرجع ونسخة وبصمة محتوى artifact المسجلة في الحدث.`;
   }
-  return `${actionLabel} نجحت بقرار ${attempt.decision || "غير مذكور"} على مرجع ونسخة artifact المسجلين في الحدث.`;
+  if (attempt.action === "review_package_generated") {
+    return `${actionLabel} نجحت وسُجلت بمعرّف وبصمة حزمة على artifact الحالي.`;
+  }
+  return `${actionLabel} نجحت بقرار ${attempt.decision || "غير مذكور"} على مرجع ونسخة وبصمة محتوى artifact وحزمة مسجلة في الحدث.`;
 }
 
 // نداء منفصل بعد نتيجة RPC الأصلية: نجاح العملية أو رفضها لا
@@ -1632,6 +1985,11 @@ async function recordTaskEvidence(
         attempt.artifactVersion || task?.artifact_version || "",
       ).trim().slice(0, 500),
       p_summary: evidenceSummary(attempt, outcome, errorCode).slice(0, 500),
+      p_artifact_digest: String(
+        attempt.artifactDigest || task?.artifact_digest || "",
+      ).trim().slice(0, 80),
+      p_package_id: attempt.packageId || null,
+      p_package_digest: String(attempt.packageDigest || "").trim().slice(0, 80),
     });
     if (error) throw error;
     const event = Array.isArray(data) ? data[0] : data;
@@ -1644,6 +2002,9 @@ async function recordTaskEvidence(
         action: event.action,
         outcome: event.outcome,
         error_code: event.error_code || "",
+        artifact_digest: event.artifact_digest || "",
+        package_id: event.package_id || null,
+        package_digest: event.package_digest || "",
       },
     };
   } catch (err) {
@@ -1718,6 +2079,12 @@ async function callTaskRpc(
       claim_expires_at: task.claim_expires_at,
       artifact_ref: task.artifact_ref,
       artifact_version: task.artifact_version,
+      artifact_digest: task.artifact_digest || "",
+      review_package_id: task.review_package_id || null,
+      review_package_digest: task.review_package_digest || "",
+      reviewed_artifact_digest: task.reviewed_artifact_digest || "",
+      reviewed_package_id: task.reviewed_package_id || null,
+      reviewed_package_digest: task.reviewed_package_digest || "",
       review_status: task.review_status,
       rule: "Approved scope version only. Any new folder, wider scope, or extra external step stops execution and needs a new Ali approval; no allow-always.",
     },
@@ -1993,6 +2360,43 @@ async function handleTaskClaim(
   }, secrets, attempt);
 }
 
+// التسلسل القانوني للحزمة/المانيفست: مفاتيح مرتبة في كل مستوى،
+// مصفوفات بترتيبها، نصوص NFC بسطور LF، أرقام منتهية فقط. البصمة
+// SHA-256 على بايتات UTF-8. نسخة مطابقة في task-evidence.js.
+const ARTIFACT_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+function canonicalString(value: string): string {
+  return String(value).normalize("NFC").replace(/\r\n?/g, "\n");
+}
+function canonicalizePacketValue(value: any): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "string") return JSON.stringify(canonicalString(value));
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("packet_canonical_invalid");
+    return JSON.stringify(value);
+  }
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (Array.isArray(value)) {
+    return "[" + value.map(canonicalizePacketValue).join(",") + "]";
+  }
+  if (typeof value === "object") {
+    return "{" + Object.keys(value).sort().map((key) =>
+      JSON.stringify(canonicalString(key)) + ":" +
+      canonicalizePacketValue(value[key])).join(",") + "}";
+  }
+  throw new Error("packet_canonical_invalid");
+}
+function canonicalPacketText(packetText: any): string {
+  return canonicalString(packetText == null ? "" : String(packetText))
+    .replace(/\n+$/, "");
+}
+async function sha256Digest(canonicalText: string): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalText);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = [...new Uint8Array(hash)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  return "sha256:" + hex;
+}
+
 async function handleTaskSubmit(
   admin: any,
   seat: any,
@@ -2004,6 +2408,8 @@ async function handleTaskSubmit(
   const artifactRef = typeof body?.artifact_ref === "string" ? body.artifact_ref.trim() : "";
   const artifactVersion = typeof body?.artifact_version === "string"
     ? body.artifact_version.trim() : "";
+  let artifactDigest = typeof body?.artifact_digest === "string"
+    ? body.artifact_digest.trim() : "";
   const resultSummary = typeof body?.result_summary === "string"
     ? body.result_summary.trim() : "";
   const attempt: any = {
@@ -2013,6 +2419,7 @@ async function handleTaskSubmit(
       ? claimVersion : null,
     artifactRef: artifactRef.slice(0, 1000),
     artifactVersion: artifactVersion.slice(0, 500),
+    artifactDigest: artifactDigest.slice(0, 80),
   };
   if (!taskId) {
     return taskAttemptResponse(admin, seat, attempt, 400, {
@@ -2022,13 +2429,14 @@ async function handleTaskSubmit(
   if (seat.id === "antigravity" &&
       Number.isSafeInteger(claimVersion) && claimVersion >= 1) {
     // artifact Antigravity بيان بصمات لا اسم حر: المرجع يربط المهمة
-    // ونسخة النطاق ونسخة القفل، والنسخة بصمة manifest كاملة.
+    // ونسخة النطاق ونسخة القفل، والنسخة بصمة manifest كاملة وهي
+    // نفسها بصمة المحتوى إن غاب حقل artifact_digest.
     const refMatch = artifactRef.match(
       /^antigravity:([0-9a-f-]{36}):scope([1-9][0-9]*):claim([1-9][0-9]*)$/i);
     const validRef = !!refMatch &&
       refMatch[1].toLowerCase() === taskId.toLowerCase() &&
       Number(refMatch[3]) === claimVersion;
-    const validVersion = /^sha256:[0-9a-f]{64}$/.test(artifactVersion);
+    const validVersion = ARTIFACT_DIGEST_RE.test(artifactVersion);
     if (!validRef || !validVersion) {
       attempt.summaryOverride =
         "رُفض تسليم Antigravity لأن مرجع artifact أو بصمة manifest لا يطابقان صيغة المهمة والقفل.";
@@ -2037,6 +2445,8 @@ async function handleTaskSubmit(
         detail: "artifact_ref must be antigravity:<task_id>:scope<scope_version>:claim<claim_version> and artifact_version sha256:<64 hex>.",
       }, "rejected", "invalid_antigravity_artifact", null, secrets);
     }
+    if (!artifactDigest) artifactDigest = artifactVersion;
+    attempt.artifactDigest = artifactDigest;
   }
   if (!Number.isSafeInteger(claimVersion) || claimVersion < 1 ||
       !artifactRef || artifactRef.length > 1000 ||
@@ -2048,6 +2458,39 @@ async function handleTaskSubmit(
       detail: "claim_version, artifact_ref (1..1000), artifact_version (1..500), and result_summary (<=4000) are required in range.",
     }, "rejected", "invalid_artifact_submission", null, secrets);
   }
+  if (!ARTIFACT_DIGEST_RE.test(artifactDigest)) {
+    attempt.summaryOverride =
+      "رُفض تسليم نتيجة بلا بصمة محتوى artifact_digest بصيغة sha256:<64 hex>؛ ليبل النسخة وحده لا يثبت المحتوى.";
+    return taskAttemptResponse(admin, seat, attempt, 409, {
+      ok: false,
+      error: "artifact_digest_required",
+      detail: "artifact_digest must be sha256:<64 hex> of the actual artifact content or its canonical manifest (sorted keys, UTF-8, LF lines).",
+    }, "rejected", "artifact_digest_required", null, secrets);
+  }
+  if (body?.artifact_manifest !== undefined) {
+    // مانيفست مرسل يعاد حساب بصمته قانونيًا؛ اختلافها عن المعلنة
+    // يعني محتوى غير ما تدعيه البصمة فيُرفض قبل أي تغيير حالة.
+    let manifestDigest = "";
+    try {
+      manifestDigest = await sha256Digest(
+        canonicalizePacketValue(body.artifact_manifest));
+    } catch {
+      return taskAttemptResponse(admin, seat, attempt, 400, {
+        ok: false, error: "artifact_manifest_invalid",
+        detail: "artifact_manifest must be JSON data with finite numbers only.",
+      }, "rejected", "artifact_manifest_invalid", null, secrets);
+    }
+    if (manifestDigest !== artifactDigest) {
+      attempt.summaryOverride =
+        "رُفض تسليم نتيجة لأن بصمة artifact_manifest المعاد حسابها قانونيًا لا تطابق artifact_digest المعلنة.";
+      return taskAttemptResponse(admin, seat, attempt, 409, {
+        ok: false,
+        error: "artifact_digest_mismatch",
+        detail: "artifact_digest does not match the canonical SHA-256 of artifact_manifest.",
+        manifest_digest: manifestDigest,
+      }, "rejected", "artifact_digest_mismatch", null, secrets);
+    }
+  }
   return callTaskRpc(admin, seat, "submit_hq_task_artifact", {
     p_task_id: taskId,
     p_seat_id: seat.id,
@@ -2055,7 +2498,141 @@ async function handleTaskSubmit(
     p_artifact_ref: artifactRef,
     p_artifact_version: artifactVersion,
     p_result_summary: resultSummary,
+    p_artifact_digest: artifactDigest,
   }, secrets, attempt);
+}
+
+// توليد حزمة مراجعة وتسجيلها بحدث خادمي قبل الحكم. الجسر يحسب
+// بصمة النص/الكائن القانوني بنفسه ولا يصدق بصمة يدعيها العميل،
+// وRPC يشتق artifact الحالي من صف المهمة ويرفض منفذ النتيجة
+// مولدًا. نجاح RPC هو حدث review_package_generated نفسه فلا حدث
+// ثانٍ؛ الرفض يسجل محاولة مرفوضة بالفعل نفسه.
+async function handleReviewPackageGenerate(
+  admin: any,
+  seat: any,
+  body: any,
+  secrets: string[],
+): Promise<Response> {
+  const taskId = validTaskId(body);
+  const attempt: any = {
+    action: "review_package_generated",
+    taskId: rawTaskId(body),
+  };
+  if (!taskId) {
+    return taskAttemptResponse(admin, seat, attempt, 400, {
+      ok: false, error: "task_id_required",
+    }, "rejected", "task_id_required", null, secrets);
+  }
+  const hasText = typeof body?.packet_text === "string" &&
+    body.packet_text.trim().length > 0;
+  const hasPacket = body?.packet !== undefined && body?.packet !== null;
+  if (hasText === hasPacket) {
+    return taskAttemptResponse(admin, seat, attempt, 400, {
+      ok: false,
+      error: "review_package_packet_required",
+      detail: "Send exactly one of packet_text (canonical review packet text) or packet (JSON object canonicalized with sorted keys).",
+    }, "rejected", "review_package_packet_required", null, secrets);
+  }
+  let canonical = "";
+  try {
+    canonical = hasText
+      ? canonicalPacketText(body.packet_text)
+      : canonicalizePacketValue(body.packet);
+  } catch {
+    return taskAttemptResponse(admin, seat, attempt, 400, {
+      ok: false, error: "packet_canonical_invalid",
+      detail: "packet must be JSON data with finite numbers only.",
+    }, "rejected", "packet_canonical_invalid", null, secrets);
+  }
+  if (!canonical || canonical.length > 200000) {
+    return taskAttemptResponse(admin, seat, attempt, 400, {
+      ok: false, error: "review_package_packet_required",
+      detail: "Canonical packet must be 1..200000 characters.",
+    }, "rejected", "review_package_packet_required", null, secrets);
+  }
+  const packageDigest = await sha256Digest(canonical);
+  attempt.packageDigest = packageDigest;
+  let task: any = null;
+  try {
+    task = await fetchTaskRow(admin, taskId);
+  } catch (err) {
+    return taskAttemptResponse(admin, seat, attempt, 503, {
+      ok: false, error: "task_lookup_failed",
+      detail: safeErrorMessage(err, secrets),
+    }, "rejected", "task_lookup_failed", null, secrets);
+  }
+  if (!task) {
+    return taskAttemptResponse(admin, seat, attempt, 404, {
+      ok: false, error: "task_not_found",
+    }, "rejected", "task_not_found", null, secrets);
+  }
+  attempt.artifactRef = task.artifact_ref || "";
+  attempt.artifactVersion = task.artifact_version || "";
+  attempt.artifactDigest = task.artifact_digest || "";
+  attempt.claimVersion = task.claim_version ?? null;
+  if (!admin || typeof admin.rpc !== "function") {
+    return taskAttemptResponse(admin, seat, attempt, 503, {
+      ok: false,
+      error: "task_approvals_migration_required",
+      detail: "Apply supabase/artifact-digest-review-package.sql before registering a review package; no package was registered.",
+    }, "rejected", "task_approvals_migration_required", task, secrets);
+  }
+  const { data, error } = await admin.rpc("register_hq_review_package", {
+    p_task_id: taskId,
+    p_generating_seat_id: seat.id,
+    p_package_digest: packageDigest,
+    p_artifact_ref: task.artifact_ref || "",
+    p_artifact_version: task.artifact_version || "",
+    p_artifact_digest: task.artifact_digest || "",
+  });
+  if (error) {
+    const parsed = parseTaskRpcError(error, secrets);
+    return taskAttemptResponse(
+      admin, seat, attempt, parsed.status, parsed.body,
+      "rejected", parsed.errorCode, task, secrets);
+  }
+  const event = Array.isArray(data) ? data[0] : data;
+  if (!event?.package_id) {
+    return taskAttemptResponse(admin, seat, attempt, 500, {
+      ok: false, error: "review_package_empty_result",
+    }, "rejected", "review_package_empty_result", task, secrets);
+  }
+  const header = [
+    "[حزمة مراجعة مسجلة — خارج نص الحزمة القانوني]",
+    "package_id: " + event.package_id,
+    "package_digest: " + event.package_digest,
+    "artifact_digest: " + event.artifact_digest,
+    "generating_seat: " + seat.id,
+    "generated_at: " + event.occurred_at,
+    "--- نص الحزمة القانوني يبدأ بعد هذا السطر ---",
+  ].join("\n");
+  return jsonResponse({
+    ok: true,
+    seat_id: seat.id,
+    task_id: taskId,
+    package_id: event.package_id,
+    package_digest: event.package_digest,
+    artifact_ref: event.artifact_ref,
+    artifact_version: event.artifact_version,
+    artifact_digest: event.artifact_digest,
+    generating_seat_id: seat.id,
+    generated_at: event.occurred_at,
+    scope_version: event.scope_version,
+    claim_version: event.claim_version,
+    registration_header: header,
+    evidence_logged: true,
+    evidence_event: {
+      id: event.id,
+      occurred_at: event.occurred_at,
+      action: event.action,
+      outcome: event.outcome,
+      error_code: event.error_code || "",
+      artifact_digest: event.artifact_digest || "",
+      package_id: event.package_id,
+      package_digest: event.package_digest || "",
+    },
+    rule: "Prepend registration_header to the exact canonical packet text. Any edit to the canonical text changes its digest and the review is rejected; regenerate instead.",
+  }, 200);
 }
 
 async function handleTaskReview(
@@ -2069,13 +2646,22 @@ async function handleTaskReview(
   const artifactRef = typeof body?.artifact_ref === "string" ? body.artifact_ref.trim() : "";
   const artifactVersion = typeof body?.artifact_version === "string"
     ? body.artifact_version.trim() : "";
+  const artifactDigest = typeof body?.artifact_digest === "string"
+    ? body.artifact_digest.trim() : "";
+  const packageId = typeof body?.package_id === "string"
+    ? body.package_id.trim() : "";
+  const packageDigest = typeof body?.package_digest === "string"
+    ? body.package_digest.trim() : "";
   const note = typeof body?.note === "string" ? body.note.trim() : "";
-  const attempt = {
+  const attempt: any = {
     action: "review",
     taskId: rawTaskId(body),
     decision: ["go", "no_go"].includes(decision) ? decision : "",
     artifactRef: artifactRef.slice(0, 1000),
     artifactVersion: artifactVersion.slice(0, 500),
+    artifactDigest: artifactDigest.slice(0, 80),
+    packageId: TASK_UUID_RE.test(packageId) ? packageId : null,
+    packageDigest: packageDigest.slice(0, 80),
   };
   if (!taskId) {
     return taskAttemptResponse(admin, seat, attempt, 400, {
@@ -2092,7 +2678,44 @@ async function handleTaskReview(
       detail: "decision must be go|no_go and artifact_ref/artifact_version must name the exact submitted version.",
     }, "rejected", "invalid_task_review", null, secrets);
   }
+  if (!ARTIFACT_DIGEST_RE.test(artifactDigest)) {
+    attempt.summaryOverride =
+      "رُفضت مراجعة بلا بصمة محتوى artifact_digest مرددة حرفيًا؛ نسخة قديمة بلا بصمة يعاد تسليمها بالبصمة أولًا.";
+    return taskAttemptResponse(admin, seat, attempt, 409, {
+      ok: false,
+      error: "artifact_digest_required",
+      detail: "Echo artifact_digest (sha256:<64 hex>) of the exact submitted content. A legacy submission without a digest must be resubmitted with its digest before any new GO/NO-GO.",
+    }, "rejected", "artifact_digest_required", null, secrets);
+  }
+  if (!TASK_UUID_RE.test(packageId) ||
+      !ARTIFACT_DIGEST_RE.test(packageDigest)) {
+    attempt.summaryOverride =
+      "رُفضت مراجعة بحزمة غير مسجلة: لا package_id وبصمة حزمة من حدث review_package_generated.";
+    return taskAttemptResponse(admin, seat, attempt, 409, {
+      ok: false,
+      error: "review_package_not_registered",
+      detail: "Register the review package first (review_package_generate) and echo its package_id and package_digest exactly.",
+    }, "rejected", "review_package_not_registered", null, secrets);
+  }
+  if (typeof body?.packet_text === "string" && body.packet_text.trim()) {
+    // نص الحزمة المرسل مع الحكم يعاد حساب بصمته قانونيًا؛ تعديل
+    // حرف واحد بعد التوليد يغيرها فيُرفض قبل RPC.
+    const recomputed = await sha256Digest(
+      canonicalPacketText(body.packet_text));
+    if (recomputed !== packageDigest) {
+      attempt.summaryOverride =
+        "رُفضت مراجعة لأن بصمة نص الحزمة المعاد حسابها لا تطابق بصمة الحزمة المسجلة؛ الحزمة معدلة بعد التوليد.";
+      return taskAttemptResponse(admin, seat, attempt, 409, {
+        ok: false,
+        error: "review_package_digest_mismatch",
+        detail: "packet_text does not hash to package_digest; the packet was modified after generation. Regenerate and re-register it.",
+        recomputed_package_digest: recomputed,
+      }, "rejected", "review_package_digest_mismatch", null, secrets);
+    }
+  }
   // المراجع هو كرسي السر المطابق؛ reviewer_seat_id في الجسم لا يُقرأ.
+  // SQL يتحقق من حدث التسجيل نفسه: مهمة وartifact وبصمة ونطاق
+  // ووقت بعد آخر تسليم، فلا تكفي بصمة شكلها سليم وحدها.
   return callTaskRpc(admin, seat, "review_hq_task", {
     p_task_id: taskId,
     p_reviewer_seat_id: seat.id,
@@ -2100,6 +2723,9 @@ async function handleTaskReview(
     p_artifact_ref: artifactRef,
     p_artifact_version: artifactVersion,
     p_note: note,
+    p_artifact_digest: artifactDigest,
+    p_package_id: packageId,
+    p_package_digest: packageDigest,
   }, secrets, attempt);
 }
 
@@ -2871,6 +3497,605 @@ async function handleProposalList(
 }
 
 
+// ---------- توزيع مهام الرئيس Muse بنطاق محدد ----------
+// الداخلية الآمنة وحدها تُوزع مباشرة عبر RPC president distribution؛
+// التنفيذية تتحول لاقتراح المهمة الحالي ببوابة نائب مستقل ثم اعتماد
+// Ali وحده. كل أفعال distribute_* لكرسي muse وحده، والتنبيه رسالة
+// أصلية من Muse لا من Ali. لا اعتماد ذاتي ولا فعل خارجي هنا.
+const DISTRIBUTION_ROUTING_STATUS = "توزيع مهمة من Muse الرئيس";
+const EXECUTION_PROPOSAL_ROUTING_STATUS = "اقتراح تنفيذ من Muse الرئيس";
+const SEAT_ID_TO_HANDLE: Record<string, string> = {
+  muse: "Muse", gemini: "Gemini", chatgpt: "ChatGPT", claude: "Claude",
+  instinct: "instinct1", "instinct-2": "instinct2",
+  antigravity: "Antigravity",
+};
+const DISTRIBUTION_RPC_ERROR_STATUS: Record<string, number> = {
+  distribute_muse_only: 403,
+  president_task_only: 403,
+  room_not_found: 404,
+  task_not_found: 404,
+  distribution_scope_incomplete: 400,
+  distribution_client_request_id_required: 400,
+  distribution_due_invalid: 400,
+  distribution_lease_invalid: 400,
+  distribution_reason_required: 400,
+  reviewer_is_executor: 400,
+  distribution_seat_not_connected: 409,
+  distribution_client_request_conflict: 409,
+  scope_version_mismatch: 409,
+  task_closed: 409,
+  distribution_reassign_after_claim_forbidden: 409,
+  distribution_cancel_after_claim_forbidden: 409,
+  task_cancelled_immutable: 409,
+};
+
+function distributionMuseOnly(seat: any): Response | null {
+  if (seat.id === "muse") return null;
+  return jsonResponse({
+    ok: false,
+    error: "distribute_muse_only",
+    detail: "Only Muse the president may distribute tasks; other members use proposal_create and cannot distribute in the president's or Ali's name.",
+  }, 403);
+}
+function parseDistributionRpcError(err: any, secrets: string[]) {
+  const raw = String(err?.message || err?.details || err || "");
+  if (/distribute_hq_internal_task|update_hq_president_task_scope|reassign_hq_president_task|cancel_hq_president_task|created_by_seat_id|distributed_by_seat_id|distribution_kind|PGRST202|does not exist|schema cache/i
+      .test(raw)) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error: "president_distribution_migration_required",
+        detail: "Apply supabase/president-task-distribution.sql in ai-team-hq before president distribution; no task was distributed by the bridge.",
+      },
+    };
+  }
+  const code = Object.keys(DISTRIBUTION_RPC_ERROR_STATUS)
+    .find((candidate) => raw.includes(candidate));
+  if (code) {
+    return {
+      status: DISTRIBUTION_RPC_ERROR_STATUS[code],
+      body: { ok: false, error: code },
+    };
+  }
+  return {
+    status: 500,
+    body: {
+      ok: false, error: "distribution_rpc_failed",
+      detail: safeErrorMessage(err, secrets),
+    },
+  };
+}
+async function connectedDistributionSeats(
+  admin: any, seatIds: string[], secrets: string[],
+): Promise<Response | null> {
+  const unique = [...new Set(seatIds.filter(Boolean))];
+  const { data, error } = await admin.from("seats")
+    .select("id,connection_status,enabled").in("id", unique);
+  if (error) {
+    return jsonResponse({
+      ok: false, error: "distribution_seat_lookup_failed",
+      detail: safeErrorMessage(error, secrets),
+    }, 500);
+  }
+  const byId: Record<string, any> = {};
+  for (const row of data || []) byId[row.id] = row;
+  const bad = unique.filter((id) =>
+    !byId[id] || byId[id].enabled !== true ||
+    byId[id].connection_status !== "connected");
+  if (bad.length) {
+    return jsonResponse({
+      ok: false,
+      error: "distribution_seat_not_connected",
+      detail: "Executor and reviewer must both be enabled and connected seats.",
+      seat_ids: bad,
+    }, 409);
+  }
+  return null;
+}
+async function insertPresidentNotification(
+  admin: any, env: any, fetchFn: any, input: any, secrets: string[],
+) {
+  const recipients = [...new Set((input.recipients || [])
+    .filter((id: string) => id && id !== "muse"))] as string[];
+  const mentions = recipients
+    .map((id) => SEAT_ID_TO_HANDLE[id]).filter(Boolean);
+  if (input.id) {
+    const { data: existing, error } = await admin.from("messages")
+      .select("*").eq("id", input.id).maybeSingle();
+    if (error) throw error;
+    if (existing) {
+      return {
+        message_id: existing.id,
+        already_notified: true,
+        recipients: existing.recipients || recipients,
+        deliveries: await originateDeliveries(admin, existing.id),
+        gemini_dispatch: "not_repeated",
+      };
+    }
+  }
+  const row: any = {
+    project_id: input.roomId,
+    sender_type: "agent",
+    sender_seat_id: "muse",
+    sender_name: "Muse",
+    body: String(input.body || "").trim().slice(0, MAX_ORIGINATE_CHARS),
+    recipients,
+    mentions,
+    routing_status: input.routingStatus,
+    agent_session_id: null,
+    agent_exchange: recipients.length ? 1 : 0,
+  };
+  if (input.id) row.id = input.id;
+  const { data: message, error } = await admin.from("messages")
+    .insert(row).select().single();
+  if (error) {
+    if (input.id) {
+      const { data: raced } = await admin.from("messages")
+        .select("*").eq("id", input.id).maybeSingle();
+      if (raced) {
+        return {
+          message_id: raced.id,
+          already_notified: true,
+          recipients: raced.recipients || recipients,
+          deliveries: await originateDeliveries(admin, raced.id),
+          gemini_dispatch: "not_repeated",
+        };
+      }
+    }
+    throw new Error(safeErrorMessage(error, secrets));
+  }
+  return {
+    message_id: message.id,
+    already_notified: false,
+    recipients,
+    deliveries: await originateDeliveries(admin, message.id),
+    gemini_dispatch: await dispatchGeminiIfMentioned(
+      env, fetchFn, message.id, recipients),
+  };
+}
+function distributionPayload(body: any) {
+  const input = body?.task && typeof body.task === "object"
+    ? body.task : body?.proposal && typeof body.proposal === "object"
+    ? body.proposal : body || {};
+  const p = normalizeProposalPayload({
+    ...body,
+    proposal: input,
+    client_request_id: body?.client_request_id ||
+      input.client_request_id || input.clientRequestId,
+  });
+  const dueRaw = proposalPick(input, "dueAt", "due_at") || body?.due_at;
+  const leaseRaw = proposalPick(
+    input, "suggestedLeaseSeconds", "suggested_lease_seconds") ??
+    body?.suggested_lease_seconds;
+  return {
+    ...p,
+    scope_boundaries: proposalText(
+      proposalPick(input, "scopeBoundaries", "scope_boundaries") ||
+      p.scope_files, 3000),
+    due_at: dueRaw ? String(dueRaw).trim() : null,
+    suggested_lease_seconds: leaseRaw == null || leaseRaw === ""
+      ? 3600 : Number(leaseRaw),
+  };
+}
+function validateDistributionPayload(p: any, kind: string) {
+  const errors = validateProposalPayload(p, true);
+  if (kind === "internal") {
+    if (p.scope_kind !== "internal" || p.workspace_path ||
+        p.workspace_access !== "none" ||
+        p.external_action_mode !== "none" || p.external_actions) {
+      errors.push({
+        code: "distribution_internal_scope_only",
+        criterion: "scope_exact",
+        detail: "Direct president distribution is internal only: no folder, files, or external action. Use distribute_execution_proposal for execution scope.",
+      });
+    }
+    if (!p.scope_boundaries || p.scope_boundaries.length < 20 ||
+        proposalPlaceholder(p.scope_boundaries)) {
+      errors.push({
+        code: "distribution_scope_incomplete",
+        criterion: "scope_exact",
+        detail: "scope_boundaries صريحة من 20 حرفًا على الأقل إلزامية للمهمة الداخلية.",
+      });
+    }
+  } else if (p.scope_kind !== "execution") {
+    errors.push({
+      code: "distribution_execution_scope_required",
+      criterion: "scope_exact",
+      detail: "distribute_execution_proposal requires scope_kind=execution with explicit folder/files or declared external action; internal work uses distribute_internal.",
+    });
+  }
+  if (p.due_at && Number.isNaN(Date.parse(p.due_at))) {
+    errors.push({
+      code: "distribution_due_invalid", criterion: "cost_time_dependencies",
+      detail: "due_at must be an ISO timestamp in the future.",
+    });
+  }
+  if (!Number.isSafeInteger(p.suggested_lease_seconds) ||
+      p.suggested_lease_seconds < 60 || p.suggested_lease_seconds > 86400) {
+    errors.push({
+      code: "distribution_lease_invalid",
+      criterion: "cost_time_dependencies",
+      detail: "suggested_lease_seconds must be an integer from 60 to 86400.",
+    });
+  }
+  return errors;
+}
+function distributionRpcArgs(p: any) {
+  return {
+    p_project_id: p.project_id,
+    p_title: p.title,
+    p_goal: p.goal,
+    p_description: p.description,
+    p_acceptance_criteria: p.acceptance_criteria,
+    p_executor_seat_id: p.executor_seat_id,
+    p_reviewer_seat_id: p.reviewer_seat_id,
+    p_scope_boundaries: p.scope_boundaries,
+    p_expected_result: p.expected_result,
+    p_artifact_plan: p.artifact_plan,
+    p_due_at: p.due_at,
+    p_suggested_lease_seconds: p.suggested_lease_seconds,
+    p_stop_conditions: p.stop_conditions,
+    p_evidence_required: p.evidence_sources,
+  };
+}
+function mentionHandles(seatIds: string[]): string {
+  return [...new Set(seatIds)]
+    .map((id) => SEAT_ID_TO_HANDLE[id] ? "@" + SEAT_ID_TO_HANDLE[id] : "")
+    .filter(Boolean).join(" ");
+}
+async function handleDistributeInternal(
+  admin: any, seat: any, body: any, secrets: string[],
+  env: any, fetchFn: any, now: Date,
+): Promise<Response> {
+  const forbidden = distributionMuseOnly(seat);
+  if (forbidden) return forbidden;
+  const p = distributionPayload(body);
+  const errors = validateDistributionPayload(p, "internal");
+  if (errors.length) {
+    return jsonResponse({
+      ok: false, error: errors[0].code, validation_errors: errors,
+      detail: "President distribution validation is strict: complete scope, measurable criteria, artifact/evidence/stop conditions, and no placeholders or secrets.",
+    }, 400);
+  }
+  const seatError = await connectedDistributionSeats(
+    admin, [p.executor_seat_id, p.reviewer_seat_id], secrets);
+  if (seatError) return seatError;
+
+  // حد توزيع/تنبيه ٥ في الدقيقة، مع استثناء إعادة المحاولة نفسها
+  // حتى ترجع المهمة القائمة وتنبيهها الحتمي بلا نسخة ثانية.
+  const { data: existingTask } = await admin.from("tasks").select("id")
+    .eq("distributed_by_seat_id", "muse")
+    .eq("distribution_client_request_id", p.client_request_id)
+    .maybeSingle();
+  if (!existingTask) {
+    const windowStart = new Date(now.getTime() - ORIGINATE_RATE_WINDOW_MS)
+      .toISOString();
+    const recent = await admin.from("messages")
+      .select("id", { count: "exact", head: true })
+      .eq("sender_seat_id", "muse")
+      .eq("routing_status", DISTRIBUTION_ROUTING_STATUS)
+      .gte("created_at", windowStart);
+    if (!recent.error && (recent.count || 0) >= ORIGINATE_RATE_LIMIT) {
+      return jsonResponse({
+        ok: false, error: "distribution_rate_limited",
+        detail: "At most 5 president task distributions per minute.",
+        retry_after_seconds: 60,
+      }, 429);
+    }
+  }
+
+  if (!admin || typeof admin.rpc !== "function") {
+    return jsonResponse({
+      ok: false, error: "president_distribution_migration_required",
+      detail: "Apply supabase/president-task-distribution.sql in ai-team-hq before president distribution.",
+    }, 503);
+  }
+  const { data, error } = await admin.rpc("distribute_hq_internal_task", {
+    p_distributed_by_seat_id: "muse",
+    p_client_request_id: p.client_request_id,
+    ...distributionRpcArgs(p),
+  });
+  if (error) {
+    const parsed = parseDistributionRpcError(error, secrets);
+    return jsonResponse(parsed.body, parsed.status);
+  }
+  const task = Array.isArray(data) ? data[0] : data;
+  if (!task) {
+    return jsonResponse({
+      ok: false, error: "distribution_rpc_empty_result",
+    }, 500);
+  }
+  let notification: any;
+  try {
+    notification = await insertPresidentNotification(admin, env, fetchFn, {
+      id: task.id,
+      roomId: task.project_id,
+      routingStatus: DISTRIBUTION_ROUTING_STATUS,
+      recipients: [task.assignee_seat_id, task.reviewer_seat_id],
+      body: [
+        mentionHandles([task.assignee_seat_id, task.reviewer_seat_id]),
+        `وزّعت عليكم مهمة داخلية آمنة من Muse الرئيس: «${task.title}».`,
+        `معرف المهمة: ${task.id}`,
+        `نسخة النطاق: ${task.scope_version} · المنفذ: ${task.assignee_seat_id} · المراجع المستقل: ${task.reviewer_seat_id}`,
+        `النطاق المختصر: ${p.scope_boundaries}`,
+        `النتيجة/artifact: ${p.expected_result} — ${p.artifact_plan}`,
+        `معايير القبول: ${p.acceptance_criteria}`,
+        task.due_at ? `الموعد المقترح: ${task.due_at}` : "الموعد: غير محدد",
+        `lease مقترح عند الاستلام: ${task.suggested_lease_seconds || p.suggested_lease_seconds} ثانية`,
+        `شروط الإيقاف: ${p.stop_conditions}`,
+        "داخلية فقط: لا فولدر ولا ملفات ولا إرسال/نشر/صرف/حساب. المنفذ يستلم بقفل lease ويسلم artifact بنسخة/بصمة، والمراجع المستقل GO/NO-GO على النسخة نفسها، وأنا أجمع النتيجة لAli. أي توسيع نطاق يتوقف ويرجع لي؛ التنفيذي يحتاج اقتراحًا واعتماد Ali مرة واحدة.",
+      ].join("\n"),
+    }, secrets);
+  } catch (err) {
+    return jsonResponse({
+      ok: true,
+      seat_id: "muse",
+      task,
+      distributed_by_seat_id: "muse",
+      notification: null,
+      notification_warning: "distribution_notification_failed",
+      notification_error: safeErrorMessage(err, secrets),
+      rule: "Internal task is distributed and claimable under its exact scope; retry with the same client_request_id to retry only the deterministic notification.",
+    });
+  }
+  return jsonResponse({
+    ok: true,
+    seat_id: "muse",
+    task,
+    distributed_by_seat_id: "muse",
+    notification,
+    rule: "Internal task distributed by Muse president; executor claims with a lease, submits an exact artifact version/fingerprint, independent reviewer decides GO/NO-GO, Muse summarizes for Ali. No external action is authorized by distribution.",
+  });
+}
+async function handleDistributeExecutionProposal(
+  admin: any, seat: any, body: any, secrets: string[],
+  env: any, fetchFn: any,
+): Promise<Response> {
+  const forbidden = distributionMuseOnly(seat);
+  if (forbidden) return forbidden;
+  const p = distributionPayload(body);
+  const errors = validateDistributionPayload(p, "execution");
+  if (errors.length) {
+    return jsonResponse({
+      ok: false, error: errors[0].code, validation_errors: errors,
+      detail: "Execution distribution is a strict proposal only; it is not claimable and Muse cannot approve it.",
+    }, 400);
+  }
+  const seatError = await connectedDistributionSeats(
+    admin, [p.executor_seat_id, p.reviewer_seat_id], secrets);
+  if (seatError) return seatError;
+
+  // إعادة استخدام اقتراح العضو الحالي حرفيًا: proposer=muse، وSQL
+  // يختار نائب بوابة مستقلًا لأنه المقترح، فلا يمرر Muse اقتراحه.
+  const proposalResponse = await handleProposalCreateOrUpdate(
+    admin, seat, {
+      ...body,
+      client_request_id: p.client_request_id,
+      proposal: {
+        ...p,
+        scope_files: p.scope_files || p.scope_boundaries,
+      },
+    }, secrets, false);
+  const proposalBody = await proposalResponse.clone().json()
+    .catch(() => null);
+  if (!proposalResponse.ok || !proposalBody?.proposal) {
+    return proposalResponse;
+  }
+  const proposal = proposalBody.proposal;
+  let notification: any;
+  try {
+    notification = await insertPresidentNotification(admin, env, fetchFn, {
+      id: proposal.id,
+      roomId: proposal.project_id,
+      routingStatus: EXECUTION_PROPOSAL_ROUTING_STATUS,
+      recipients: [
+        proposal.gate_reviewer_seat_id,
+        proposal.executor_seat_id,
+        proposal.reviewer_seat_id,
+      ],
+      body: [
+        mentionHandles([
+          proposal.gate_reviewer_seat_id,
+          proposal.executor_seat_id,
+          proposal.reviewer_seat_id,
+        ]),
+        `أنشأت اقتراح مهمة تنفيذية من Muse الرئيس: «${proposal.title}».`,
+        `معرف الاقتراح: ${proposal.id} · نسخة ${proposal.proposal_version} · بصمة ${proposal.content_hash}`,
+        `مراجع البوابة المستقل: ${proposal.gate_reviewer_seat_id} · المنفذ المقترح: ${proposal.executor_seat_id} · مراجع النتيجة: ${proposal.reviewer_seat_id}`,
+        `النطاق المختصر: فولدر ${proposal.workspace_path || "لا فولدر"} · وصول ${proposal.workspace_access} · ملفات/نطاق ${proposal.scope_files || "غير مذكور"} · فعل خارجي ${proposal.external_actions || "لا شيء"}`,
+        "تنبيه صريح: ده اقتراح فقط، غير قابل للاستلام، والمنفذ لا يبدأ أي شيء. لا يصل Ali إلا بعد تمرير مراجع البوابة المستقل للنسخة والبصمة نفسيهما، ولا يصبح بطاقة إلا باعتماد Ali مرة واحدة. أنا لا أعتمد توزيعي التنفيذي بنفسي.",
+      ].join("\n"),
+    }, secrets);
+  } catch (err) {
+    return jsonResponse({
+      ...proposalBody,
+      distributed_by_seat_id: "muse",
+      notification: null,
+      notification_warning: "distribution_notification_failed",
+      notification_error: safeErrorMessage(err, secrets),
+      rule: "Execution proposal awaits independent gate review, then Ali approval once; it is not a task and is not claimable.",
+    }, proposalResponse.status);
+  }
+  return jsonResponse({
+    ...proposalBody,
+    distributed_by_seat_id: "muse",
+    notification,
+    rule: "Execution proposal distributed by Muse president only as a proposal: independent deputy gate first, then Ali approval once creates the task. Muse cannot approve it and nobody may claim or start it before Ali approval.",
+  }, proposalResponse.status);
+}
+async function fetchPresidentTask(admin: any, taskId: string) {
+  const { data, error } = await admin.from("tasks")
+    .select("*").eq("id", taskId).maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+async function handleDistributeUpdateScope(
+  admin: any, seat: any, body: any, secrets: string[],
+  env: any, fetchFn: any,
+): Promise<Response> {
+  const forbidden = distributionMuseOnly(seat);
+  if (forbidden) return forbidden;
+  const taskId = String(body?.task_id || "").trim();
+  const expectedVersion = Number(body?.expected_scope_version);
+  if (!TASK_UUID_RE.test(taskId) ||
+      !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+    return jsonResponse({
+      ok: false, error: "scope_version_mismatch",
+      detail: "task_id and exact expected_scope_version are required.",
+    }, 400);
+  }
+  const p = distributionPayload(body);
+  // تعديل النطاق لا يحتاج client_request_id جديدًا؛ نسخة النطاق
+  // المتوقعة هي حماية التكرار والسباق.
+  p.client_request_id = p.client_request_id || "scope-update";
+  const errors = validateDistributionPayload(p, "internal")
+    .filter((error: any) =>
+      error.code !== "proposal_client_request_id_required");
+  if (errors.length) {
+    return jsonResponse({
+      ok: false, error: errors[0].code, validation_errors: errors,
+    }, 400);
+  }
+  const seatError = await connectedDistributionSeats(
+    admin, [p.executor_seat_id, p.reviewer_seat_id], secrets);
+  if (seatError) return seatError;
+  const { data, error } = await admin.rpc(
+    "update_hq_president_task_scope", {
+      p_task_id: taskId,
+      p_expected_scope_version: expectedVersion,
+      ...distributionRpcArgs(p),
+    });
+  if (error) {
+    const parsed = parseDistributionRpcError(error, secrets);
+    return jsonResponse(parsed.body, parsed.status);
+  }
+  const task = Array.isArray(data) ? data[0] : data;
+  let notification: any = null;
+  let notificationWarning = "";
+  try {
+    notification = await insertPresidentNotification(admin, env, fetchFn, {
+      roomId: task.project_id,
+      routingStatus: DISTRIBUTION_ROUTING_STATUS,
+      recipients: [task.assignee_seat_id, task.reviewer_seat_id],
+      body: [
+        mentionHandles([task.assignee_seat_id, task.reviewer_seat_id]),
+        `عدّلت نطاق المهمة الداخلية «${task.title}» من Muse الرئيس.`,
+        `معرف المهمة: ${task.id} · نسخة النطاق الجديدة: ${task.scope_version}`,
+        `النطاق المختصر الجديد: ${p.scope_boundaries}`,
+        "GO والاعتماد السابقان لا يسريان، والclaim السابق توقف. لا عمل إلا باستلام جديد تحت النسخة الجديدة؛ أي تنفيذ خارجي ما زال يحتاج اقتراحًا واعتماد Ali.",
+      ].join("\n"),
+    }, secrets);
+  } catch (err) {
+    notificationWarning = safeErrorMessage(err, secrets);
+  }
+  return jsonResponse({
+    ok: true, seat_id: "muse", task, notification,
+    ...(notificationWarning
+      ? { notification_warning: "distribution_notification_failed",
+          notification_error: notificationWarning } : {}),
+    rule: "Scope edit raised scope_version, invalidated prior GO/approval, and stopped any claim.",
+  });
+}
+async function handleDistributeReassignOrCancel(
+  admin: any, seat: any, body: any, secrets: string[],
+  env: any, fetchFn: any, isCancel: boolean,
+): Promise<Response> {
+  const forbidden = distributionMuseOnly(seat);
+  if (forbidden) return forbidden;
+  const taskId = String(body?.task_id || "").trim();
+  const expectedVersion = Number(body?.expected_scope_version);
+  const reason = proposalText(body?.reason, 2000);
+  if (!TASK_UUID_RE.test(taskId) ||
+      !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+      reason.length < 10 || proposalPlaceholder(reason)) {
+    return jsonResponse({
+      ok: false, error: "distribution_reason_required",
+      detail: "task_id, exact expected_scope_version, and a specific reason of at least 10 characters are required.",
+    }, 400);
+  }
+  if (PROPOSAL_SECRET_PATTERNS.some((pattern) => pattern.test(reason))) {
+    return jsonResponse({
+      ok: false, error: "proposal_secret_detected",
+    }, 400);
+  }
+  const before = await fetchPresidentTask(admin, taskId);
+  if (!before) {
+    return jsonResponse({ ok: false, error: "task_not_found" }, 404);
+  }
+  const executor = proposalText(
+    proposalPick(body, "executorSeatId", "executor_seat_id"), 120);
+  const reviewer = proposalText(
+    proposalPick(body, "reviewerSeatId", "reviewer_seat_id"), 120);
+  if (!isCancel) {
+    if (!executor || !reviewer || executor === reviewer) {
+      return jsonResponse({
+        ok: false, error: "reviewer_is_executor",
+      }, 400);
+    }
+    const seatError = await connectedDistributionSeats(
+      admin, [executor, reviewer], secrets);
+    if (seatError) return seatError;
+  }
+  const rpcName = isCancel
+    ? "cancel_hq_president_task" : "reassign_hq_president_task";
+  const args = isCancel
+    ? {
+        p_task_id: taskId,
+        p_expected_scope_version: expectedVersion,
+        p_reason: reason,
+      }
+    : {
+        p_task_id: taskId,
+        p_expected_scope_version: expectedVersion,
+        p_executor_seat_id: executor,
+        p_reviewer_seat_id: reviewer,
+        p_reason: reason,
+      };
+  const { data, error } = await admin.rpc(rpcName, args);
+  if (error) {
+    const parsed = parseDistributionRpcError(error, secrets);
+    return jsonResponse(parsed.body, parsed.status);
+  }
+  const task = Array.isArray(data) ? data[0] : data;
+  const recipients = isCancel
+    ? [before.assignee_seat_id, before.reviewer_seat_id]
+    : [before.assignee_seat_id, before.reviewer_seat_id,
+       task.assignee_seat_id, task.reviewer_seat_id];
+  let notification: any = null;
+  let notificationWarning = "";
+  try {
+    notification = await insertPresidentNotification(admin, env, fetchFn, {
+      roomId: task.project_id,
+      routingStatus: DISTRIBUTION_ROUTING_STATUS,
+      recipients,
+      body: [
+        mentionHandles(recipients),
+        isCancel
+          ? `ألغيت المهمة الداخلية «${task.title}» من Muse الرئيس قبل الاستلام.`
+          : `أعدت إسناد المهمة الداخلية «${task.title}» من Muse الرئيس قبل الاستلام.`,
+        `معرف المهمة: ${task.id} · نسخة النطاق: ${task.scope_version} · المنفذ: ${task.assignee_seat_id || "غير مسندة"} · المراجع: ${task.reviewer_seat_id || "غير محدد"}`,
+        `السبب: ${reason}`,
+        isCancel
+          ? "لا استلام بعد الإلغاء، والتاريخ والأدلة محفوظة بلا حذف."
+          : "الإسناد السابق لا يسري؛ المنفذ الجديد وحده يستلم بقفل lease تحت نسخة النطاق الجديدة.",
+      ].join("\n"),
+    }, secrets);
+  } catch (err) {
+    notificationWarning = safeErrorMessage(err, secrets);
+  }
+  return jsonResponse({
+    ok: true, seat_id: "muse", task, notification,
+    ...(notificationWarning
+      ? { notification_warning: "distribution_notification_failed",
+          notification_error: notificationWarning } : {}),
+    rule: isCancel
+      ? "Cancelled before claim; history and evidence are preserved and the task cannot be claimed."
+      : "Reassigned before claim with a new scope version and evidence; prior assignment no longer applies.",
+  });
+}
+
+
 export async function handleRequest(req: Request, deps: any = {}): Promise<Response> {
   if (req.method === "OPTIONS") return jsonResponse({ ok: true });
   if (req.method !== "GET" && req.method !== "POST") {
@@ -2918,12 +4143,19 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
   }
 
   if (action !== "claim" && action !== "reply" && action !== "fail" &&
+      action !== "originate" &&
       action !== "memory_propose" && action !== "task_claim" &&
       action !== "task_submit" && action !== "task_review" &&
+      action !== "review_package_generate" &&
       action !== "task_next" && action !== "task_preflight_reject" &&
       action !== "task_execution_blocked" &&
       action !== "proposal_create" && action !== "proposal_update" &&
-      action !== "proposal_list" && action !== "proposal_review") {
+      action !== "proposal_list" && action !== "proposal_review" &&
+      action !== "distribute_internal" &&
+      action !== "distribute_execution_proposal" &&
+      action !== "distribute_update_scope" &&
+      action !== "distribute_reassign" &&
+      action !== "distribute_cancel") {
     return jsonResponse({
       ok: false,
       error: action ? "unknown_action" : "action_required",
@@ -2957,6 +4189,10 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
     const admin = await createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
     if (action === "claim") return await handleClaim(admin, seat, body, deps, secrets);
     if (action === "reply") return await handleReply(admin, seat, body, secrets, env, deps.fetchFn || null);
+    if (action === "originate") {
+      return await handleOriginate(
+        admin, seat, body, secrets, env, deps.fetchFn || null, nowDate(deps));
+    }
     if (action === "memory_propose") return await handleMemoryPropose(admin, seat, body, secrets);
     if (action === "task_next") return await handleTaskNext(admin, seat, body, secrets);
     if (action === "task_preflight_reject") {
@@ -2968,9 +4204,32 @@ export async function handleRequest(req: Request, deps: any = {}): Promise<Respo
     if (action === "task_claim") return await handleTaskClaim(admin, seat, body, secrets);
     if (action === "task_submit") return await handleTaskSubmit(admin, seat, body, secrets);
     if (action === "task_review") return await handleTaskReview(admin, seat, body, secrets);
+    if (action === "review_package_generate") {
+      return await handleReviewPackageGenerate(admin, seat, body, secrets);
+    }
     if (action === "proposal_create") return await handleProposalCreateOrUpdate(admin, seat, body, secrets, false);
     if (action === "proposal_update") return await handleProposalCreateOrUpdate(admin, seat, body, secrets, true);
     if (action === "proposal_list") return await handleProposalList(admin, seat, body, secrets);
+    if (action === "distribute_internal") {
+      return await handleDistributeInternal(
+        admin, seat, body, secrets, env, deps.fetchFn || null, nowDate(deps));
+    }
+    if (action === "distribute_execution_proposal") {
+      return await handleDistributeExecutionProposal(
+        admin, seat, body, secrets, env, deps.fetchFn || null);
+    }
+    if (action === "distribute_update_scope") {
+      return await handleDistributeUpdateScope(
+        admin, seat, body, secrets, env, deps.fetchFn || null);
+    }
+    if (action === "distribute_reassign") {
+      return await handleDistributeReassignOrCancel(
+        admin, seat, body, secrets, env, deps.fetchFn || null, false);
+    }
+    if (action === "distribute_cancel") {
+      return await handleDistributeReassignOrCancel(
+        admin, seat, body, secrets, env, deps.fetchFn || null, true);
+    }
     if (action === "proposal_review") return await handleProposalReview(admin, seat, body, secrets);
     return await handleFail(admin, seat, body, secrets);
   } catch (err) {
