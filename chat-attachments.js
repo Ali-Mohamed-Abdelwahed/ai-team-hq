@@ -527,16 +527,24 @@
   // مصدره النظام/الخادم/الhook وحده، لا نص يكتبه العضو. الحالة
   // تصف قناة التسليم فقط ولا تدّعي رؤية أو قراءة: إثبات الرؤية
   // يبقى رد العضو بتفصيلة من المحتوى + filename. الحالات المخزنة
-  // في message_deliveries.attachment_receipts هي الخمس الأولى
-  // بعد pending؛ وpending/unconnected/no_record مشتقة في العرض:
-  // صف جديد بلا حدث = بانتظار، تسليم unconnected = غير متصل،
-  // وصف قديم attachment_receipts=null = لا سجل قبل تفعيل السطر.
+  // في message_deliveries.attachment_receipts هي ما بعد pending
+  // حتى failed؛ وpending/unconnected/no_record/no_delivery
+  // مشتقة في العرض: صف جديد بلا حدث = بانتظار، تسليم
+  // unconnected = غير متصل، وصف قديم attachment_receipts=null
+  // = لا سجل قبل تفعيل السطر.
+  // file_copied_verified (بطاقة Antigravity، محلي غير مفعل حيًا):
+  // نسخة أصلية متحقق من بصمتها داخل نطاق Antigravity المعتمد
+  // وحده؛ لا تعني أنه فتحها أو رآها، والقراءة تثبتها تفصيلة
+  // محتوى في رده. manifest_only التاريخية نهائية لا تُرقّى
+  // إليها بأثر رجعي ولا تُستبدل بها.
   var RECEIPT_LABELS = {
     pending: "بانتظار التسليم",
     email_attached: "أُرسل كمرفق إيميل",
     inline: "أُدرج inline في طلب Gemini",
     declared_not_delivered: "مُعلن غير مُسلَّم",
     manifest_only: "manifest فقط — لم يستلم الملف",
+    file_copied_verified:
+      "نُسخ أصل متحقق داخل نطاق Antigravity — لا يعني أنه فتحه",
     downloaded_verified: "نزّله Muse وتحقق من البصمة",
     failed: "فشل التسليم",
     unconnected: "غير متصل — لم يصله شيء",
@@ -545,17 +553,70 @@
   };
   var RECEIPT_TERMINAL = {
     email_attached: true, inline: true, declared_not_delivered: true,
-    manifest_only: true, downloaded_verified: true
+    manifest_only: true, file_copied_verified: true,
+    downloaded_verified: true
   };
   // الحالات التي يجوز لكل كرسي تسجيلها عن تسليمه هو فقط عبر
   // الجسر؛ Gemini يسجل من dispatch الخادمي لا من كرسي عميل،
   // فلا حالة inline/declared تُقبل من أي سر كرسي.
+  // file_copied_verified لكرسي Antigravity وحده، ولا تُسجل إلا
+  // بعد تحقق watcher من بصمة النسخة النهائية على القرص داخل
+  // النطاق المعتمد (تفعيلها الحي منفصل: SQL/جسر/watcher/UI).
   var RECEIPT_STATUSES_BY_SEAT = {
     muse: ["downloaded_verified", "failed"],
     instinct: ["email_attached", "failed"],
     "instinct-2": ["email_attached", "failed"],
-    antigravity: ["manifest_only", "failed"]
+    antigravity: ["file_copied_verified", "manifest_only", "failed"]
   };
+  // detail/evidence لا يعرضان مسار Windows أو مسار/مرجع bucket
+  // أو signed URL خامًا أبدًا، حتى لو وصلت في حدث مسجل: الواجهة
+  // تعرض entry.detail كما يرجع من summarizeReceipts، فالتنقية
+  // هنا هي الحارس، وتُطبق أيضًا عند كتابة حدث جديد في الدمج.
+  // أكواد آمنة مثل failed/hash_mismatch تمر كما هي.
+  function safeReceiptText(value, max) {
+    var out = text(value, max || 200);
+    out = out.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi,
+      "[رابط محذوف]");
+    out = out.replace(/\bhq-visual:[^\s"'<>]+/gi, "[مرجع محذوف]");
+    out = out.replace(
+      /[^\s"'<>]*(?:storage\/v1|hq-visual-evidence|\/object\/sign)[^\s"'<>]*/gi,
+      "[مرجع محذوف]");
+    out = out.replace(
+      /[^\s"'<>]*[?&](?:token|signature|x-amz-[a-z-]+)=[^\s"'<>]*/gi,
+      "[رابط محذوف]");
+    // أي رمز فيه شرطة مائلة عكسية: مسار Windows/UNC/نسبي.
+    out = out.replace(/[^\s"'<>]*\\[^\s"'<>]*/g, "[مسار محذوف]");
+    out = out.replace(/[^\s"'<>]*\b[A-Za-z]:\/[^\s"'<>]*/g,
+      "[مسار محذوف]");
+    out = out.replace(
+      /(^|\s)(?:hq-attachments|messages|artifacts)\/[^\s"'<>]*/g,
+      "$1[مسار محذوف]");
+    // مسار بامتداد ملف بعد شرطة مائلة (نسبي أو مطلق).
+    out = out.replace(/[^\s"'<>]*\/[^\s"'<>]*\.[a-z0-9]{2,5}\b[^\s"'<>]*/gi,
+      "[مسار محذوف]");
+    out = out.replace(/(^|\s)\/(?:[\w.-]+\/)+[\w.-]*/g,
+      "$1[مسار محذوف]");
+    return out.replace(/\s+/g, " ").trim();
+  }
+  // evidence_ref مرجع آمن بلا مسافات (معرف تسليم/بصمة)؛ أي
+  // مسار/رابط/مرجع bucket فيه يعني إسقاطه كله لا عرضه منقّحًا.
+  function safeEvidenceRef(value) {
+    var ref = text(value, 120);
+    if (!ref || /[\s"'<>\\]/.test(ref)) return "";
+    return safeReceiptText(ref, 120) === ref ? ref : "";
+  }
+  // نسخة عرض منقّاة من حدث مخزن، بلا تعديل الصف الأصلي.
+  function safeReceiptEntry(entry) {
+    if (!entry) return null;
+    var copy = Object.assign({}, entry);
+    copy.detail = safeReceiptText(entry.detail, 200);
+    if (copy.duplicate_detail) {
+      copy.duplicate_detail = safeReceiptText(copy.duplicate_detail, 200);
+    }
+    var ref = safeEvidenceRef(entry.evidence_ref);
+    if (ref) copy.evidence_ref = ref; else delete copy.evidence_ref;
+    return copy;
+  }
   function receiptEntryFor(delivery, sha256) {
     var list = delivery && delivery.attachmentReceipts;
     if (!Array.isArray(list)) return null;
@@ -573,7 +634,9 @@
     }
     var entry = receiptEntryFor(delivery, sha256);
     if (entry && RECEIPT_LABELS[entry.status]) {
-      return { status: entry.status, entry: entry };
+      // entry المعروض منقّى دائمًا: detail/evidence بلا مسار
+      // Windows أو bucket أو signed URL خام، مهما كان المخزن.
+      return { status: entry.status, entry: safeReceiptEntry(entry) };
     }
     if (delivery.attachmentReceipts == null) {
       return { status: "no_record", entry: null };
@@ -608,10 +671,15 @@
   }
   // دمج أحداث نظامية في قائمة receipts صف تسليم واحد. الاسم
   // والحجم يُنسخان من manifest الرسالة لا من ادعاء المسجل،
-  // والوقت وقت الخادم الممرر. حدث نهائي ناجح لا يُستبدل بفشل
-  // لاحق ولا بنجاح مختلف (يُحتفظ بالأول ويُعلن kept)، وفشل
-  // سابق يجوز أن يعلوه نجاح إعادة محاولة. حدث ببصمة خارج
+  // والوقت وقت الخادم الممرر. حدث نهائي لا يُستبدل بفشل لاحق
+  // ولا بنجاح مختلف (يُحتفظ بالأول ويُعلن kept): manifest_only
+  // التاريخية لا تُرقّى إلى file_copied_verified ولا تُستبدل،
+  // وfile_copied_verified لا يعلوها failed ولا manifest_only،
+  // وفشل سابق وحده يجوز أن يعلوه نجاح إعادة محاولة. تكرار نفس
+  // الحالة يحفظ وقت أول حدث ودليله وتفصيله. حدث ببصمة خارج
   // manifest الرسالة يُرفض وحده ولا يفسد بقية الأحداث.
+  // detail يُخزن منقّى وevidence_ref المسار/الرابط يُسقط، فلا
+  // مسار Windows ولا bucket ولا signed URL في السجل أو العرض.
   function mergeReceiptEntries(existing, events, manifestAttachments,
       recordedBy, recordedAtIso) {
     var manifestByDigest = {};
@@ -656,7 +724,10 @@
       }
       var current = at === -1 ? null : merged[at];
       if (current && current.status === status) {
-        var duplicate = Object.assign({}, current, {
+        // أول وقت/evidence/detail محفوظة كما هي (منقّاة فقط إن
+        // حملت مسارًا/رابطًا)؛ التكرار يزيد العداد ولا يرقي ولا
+        // يستبدل، ولو حمل الحدث المكرر detail/evidence جديدين.
+        var duplicate = Object.assign({}, safeReceiptEntry(current), {
           duplicate_count: (Number(current.duplicate_count) || 0) + 1,
           last_duplicate_at: recordedAtIso,
           duplicate_detail: "duplicate/redelivery — first receipt preserved"
@@ -665,7 +736,7 @@
         results.push({ sha256: sha256, status: status,
           outcome: "duplicate_redelivery", duplicate: true,
           first_recorded_at: current.recorded_at || "",
-          first_evidence_ref: current.evidence_ref || "",
+          first_evidence_ref: safeEvidenceRef(current.evidence_ref),
           duplicate_count: duplicate.duplicate_count });
         return;
       }
@@ -684,11 +755,10 @@
         status: status,
         recorded_at: recordedAtIso,
         recorded_by: String(recordedBy || "system"),
-        detail: text(event && event.detail, 200)
+        detail: safeReceiptText(event && event.detail, 200)
       };
-      if (event && event.evidence_ref) {
-        entry.evidence_ref = text(event.evidence_ref, 120);
-      }
+      var evidenceRef = safeEvidenceRef(event && event.evidence_ref);
+      if (evidenceRef) entry.evidence_ref = evidenceRef;
       if (at === -1) merged.push(entry); else merged[at] = entry;
       results.push({ sha256: sha256, status: status, outcome: "recorded" });
     });
@@ -732,6 +802,7 @@
     RECEIPT_LABELS: RECEIPT_LABELS,
     RECEIPT_TERMINAL: RECEIPT_TERMINAL,
     RECEIPT_STATUSES_BY_SEAT: RECEIPT_STATUSES_BY_SEAT,
+    safeReceiptText: safeReceiptText,
     receiptStateFor: receiptStateFor,
     summarizeReceipts: summarizeReceipts,
     mergeReceiptEntries: mergeReceiptEntries,
