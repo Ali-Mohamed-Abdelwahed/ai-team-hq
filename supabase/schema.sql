@@ -4072,3 +4072,1350 @@ commit;
 -- order by tgname;
 -- المتوقع: cancelled_at موجود، قيد الحالة يشمل cancelled، تنفيذ RPC
 -- لـauthenticated فقط، وحارسا الجلسة والردود موجودان.
+-- مقر فريق AI — توزيع مهام الرئيس Muse بنطاق محدد
+-- =====================================================================
+-- ترحيل idempotent لمشروع ai-team-hq بعد task-approvals.sql
+-- وtask-evidence.sql وtask-proposals.sql. لا يُطبق تلقائيًا؛ Ali
+-- يلصقه مرة واحدة في SQL Editor بعد التحقق من المشروع والبصمة
+-- وأول/آخر سطر، ثم يُنشر muse-bridge المحدث.
+--
+-- النموذج:
+-- - Muse الرئيس (مساعد رئيس المشروع Ali) يوزع مهمة داخلية آمنة
+--   مباشرة لعضو متصل ومراجع مستقل، بلا فولدر/ملفات/فعل خارجي.
+--   تظهر created_by/distributed_by = muse، لا Ali.
+-- - أي تنفيذ بفولدر/ملفات/إرسال/نشر/صرف/حساب لا يمر هنا أبدًا:
+--   يبقى اقتراح مهمة حاليًا ببوابة نائب مستقل إن كان المقترح Muse،
+--   ولا يصبح بطاقة قابلة للاستلام إلا باعتماد Ali مرة واحدة.
+-- - تعديل نطاق الداخلية يرفع scope_version ويبطل GO/الاعتماد
+--   السابق ويوقف claim. إعادة الإسناد والإلغاء قبل الاستلام فقط،
+--   وبأحداث أدلة append-only؛ بعد الاستلام/التسليم لا حذف ولا
+--   إعادة كتابة تاريخ.
+-- - RPCs هنا service_role وحده؛ الجسر يفرض سر كرسي muse قبلها.
+--   Instinct/Antigravity لا يوزعان باسم الرئيس، ومسار اقتراح
+--   العضو الحالي يبقى لهم. لا دالة هنا تعتمد مهمة باسم Ali أو
+--   تنفذ فعلًا خارجيًا.
+
+begin;
+
+alter table public.tasks
+  add column if not exists created_by_seat_id text
+    references public.seats(id) on delete set null,
+  add column if not exists distributed_by_seat_id text
+    references public.seats(id) on delete set null,
+  add column if not exists distribution_kind text not null default 'ali',
+  add column if not exists distribution_client_request_id text,
+  add column if not exists due_at timestamptz,
+  add column if not exists suggested_lease_seconds int,
+  add column if not exists stop_conditions text not null default '',
+  add column if not exists evidence_required text not null default '',
+  add column if not exists cancelled_at timestamptz,
+  add column if not exists cancellation_reason text not null default '';
+
+alter table public.tasks
+  drop constraint if exists tasks_distribution_kind_check,
+  drop constraint if exists tasks_suggested_lease_check,
+  drop constraint if exists tasks_distribution_lengths_check,
+  drop constraint if exists tasks_president_internal_check,
+  drop constraint if exists tasks_cancelled_check;
+alter table public.tasks
+  add constraint tasks_distribution_kind_check
+    check (distribution_kind in ('ali','president_internal','proposal')),
+  add constraint tasks_suggested_lease_check
+    check (suggested_lease_seconds is null
+      or suggested_lease_seconds between 60 and 86400),
+  add constraint tasks_distribution_lengths_check
+    check (
+      char_length(coalesce(distribution_client_request_id, '')) <= 120
+      and char_length(stop_conditions) <= 3000
+      and char_length(evidence_required) <= 3000
+      and char_length(cancellation_reason) <= 2000
+    ),
+  add constraint tasks_president_internal_check
+    check (
+      distribution_kind <> 'president_internal'
+      or (
+        created_by_seat_id = 'muse'
+        and distributed_by_seat_id = 'muse'
+        and scope_kind = 'internal'
+        and workspace_path = ''
+        and workspace_access = 'none'
+        and external_actions = ''
+        and approval_status = 'not_required'
+      )
+    ),
+  add constraint tasks_cancelled_check
+    check (
+      (cancelled_at is null and status <> 'ملغاة')
+      or (cancelled_at is not null and status = 'ملغاة'
+          and claimed_by_seat_id is null)
+    );
+
+-- حالة الإلغاء الداخلية دون فقد الحالات القائمة.
+do $$
+declare
+  c record;
+begin
+  for c in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.tasks'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%بانتظار الاعتماد%'
+      and pg_get_constraintdef(oid) not like '%ملغاة%'
+  loop
+    execute format('alter table public.tasks drop constraint %I', c.conname);
+  end loop;
+end;
+$$;
+alter table public.tasks
+  drop constraint if exists tasks_status_check_v3;
+alter table public.tasks
+  add constraint tasks_status_check_v3
+  check (status in (
+    'جديدة','مسندة','قيد التنفيذ','بانتظار الرد','بانتظار الاعتماد',
+    'منجزة','مرفوضة','ملغاة'));
+
+create unique index if not exists tasks_distribution_client_request_uidx
+  on public.tasks(distributed_by_seat_id, distribution_client_request_id)
+  where distribution_client_request_id is not null;
+create index if not exists tasks_distributed_by_idx
+  on public.tasks(distributed_by_seat_id, created_at desc)
+  where distributed_by_seat_id is not null;
+
+-- أحداث التوزيع/إعادة الإسناد/الإلغاء في سجل الأدلة نفسه.
+alter table public.task_evidence_events
+  drop constraint if exists task_evidence_action_check;
+alter table public.task_evidence_events
+  add constraint task_evidence_action_check
+  check (action in (
+    'claim','submit','review','approval','scope',
+    'distribute','reassign','cancel'));
+
+-- مهمة محولة من اقتراح تحمل مقترحها منشئًا/موزعًا، فلا تظهر من Ali
+-- إن كان المقترح Muse؛ اعتماد التحويل نفسه يبقى قرار Ali في
+-- decide_hq_task_proposal وأدلة الاقتراح.
+create or replace function public.hq_fill_task_distribution_origin()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_proposer text;
+begin
+  if new.source_proposal_id is not null
+     and (new.created_by_seat_id is null
+          or new.distributed_by_seat_id is null
+          or new.distribution_kind = 'ali') then
+    select proposer_seat_id into v_proposer
+    from public.task_proposals
+    where id = new.source_proposal_id;
+    if v_proposer is not null then
+      new.created_by_seat_id := coalesce(new.created_by_seat_id, v_proposer);
+      new.distributed_by_seat_id :=
+        coalesce(new.distributed_by_seat_id, v_proposer);
+      new.distribution_kind := 'proposal';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists tasks_fill_distribution_origin on public.tasks;
+create trigger tasks_fill_distribution_origin
+  before insert on public.tasks
+  for each row execute function public.hq_fill_task_distribution_origin();
+revoke execute on function public.hq_fill_task_distribution_origin()
+  from public, anon, authenticated, service_role;
+
+-- الملغاة تاريخ محفوظ: لا استلام ولا إحياء بتعديل حالة/نطاق.
+create or replace function public.hq_guard_cancelled_task()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.cancelled_at is not null then
+    if new.status is distinct from 'ملغاة'
+       or new.claimed_by_seat_id is not null
+       or new.scope_version is distinct from old.scope_version
+       or new.assignee_seat_id is distinct from old.assignee_seat_id
+       or new.reviewer_seat_id is distinct from old.reviewer_seat_id then
+      raise exception 'task_cancelled_immutable';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists tasks_guard_cancelled on public.tasks;
+create trigger tasks_guard_cancelled
+  before update on public.tasks
+  for each row execute function public.hq_guard_cancelled_task();
+revoke execute on function public.hq_guard_cancelled_task()
+  from public, anon, authenticated, service_role;
+
+-- تصحيح فاعل أحداث النطاق: إنشاء/تعديل من الجسر (بلا auth.uid)
+-- لمهمة موزعة من Muse يُنسب إلى Muse، وتعديل Ali من الواجهة
+-- (auth.uid حاضر) يُنسب إلى Ali، وقرار الاعتماد دائمًا Ali وحده.
+create or replace function public.hq_log_task_scope_evidence()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_action text;
+  v_decision text := '';
+  v_summary text;
+  v_actor_seat text := '';
+  v_actor_label text := 'Ali';
+begin
+  if tg_op = 'INSERT' then
+    v_action := 'scope';
+    v_decision := case
+      when new.approval_status = 'pending' then 'pending'
+      else 'not_required' end;
+    v_summary := 'أُنشئت المهمة بنسخة نطاق ' || new.scope_version ||
+      ' وحالة اعتماد ' || new.approval_status ||
+      case when new.distributed_by_seat_id is not null
+        then '، موزعة من ' || new.distributed_by_seat_id || '.'
+        else '.' end;
+    if auth.uid() is null and new.distributed_by_seat_id is not null then
+      v_actor_seat := new.distributed_by_seat_id;
+      v_actor_label := case new.distributed_by_seat_id
+        when 'muse' then 'Muse' else new.distributed_by_seat_id end;
+    end if;
+  elsif new.scope_version is distinct from old.scope_version then
+    v_action := 'scope';
+    v_decision := case
+      when new.approval_status = 'pending' then 'pending'
+      else 'not_required' end;
+    v_summary := 'تغيّرت نسخة النطاق من ' || old.scope_version ||
+      ' إلى ' || new.scope_version ||
+      '؛ الاعتماد وGO السابقان لا يسريان على النسخة الجديدة.';
+    if auth.uid() is null and new.distributed_by_seat_id is not null then
+      v_actor_seat := new.distributed_by_seat_id;
+      v_actor_label := case new.distributed_by_seat_id
+        when 'muse' then 'Muse' else new.distributed_by_seat_id end;
+    end if;
+  elsif new.approval_status is distinct from old.approval_status
+        or new.approved_scope_version is distinct from old.approved_scope_version then
+    v_action := 'approval';
+    v_decision := case new.approval_status
+      when 'approved' then 'approve_once'
+      when 'changes_requested' then 'changes'
+      when 'rejected' then 'reject'
+      when 'pending' then 'pending'
+      else 'not_required' end;
+    v_summary := 'قرار اعتماد Ali على نسخة النطاق ' || new.scope_version ||
+      ': ' || new.approval_status || '.';
+  else
+    return new;
+  end if;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id,
+    actor_seat_id, actor_label, action, outcome, error_code, decision,
+    scope_version, claim_version, artifact_ref, artifact_version, summary
+  ) values (
+    new.id, new.id::text, new.project_id,
+    v_actor_seat, v_actor_label, v_action, 'success', '', v_decision,
+    new.scope_version, new.claim_version,
+    new.artifact_ref, new.artifact_version, left(v_summary, 500)
+  );
+  return new;
+end;
+$$;
+revoke execute on function public.hq_log_task_scope_evidence()
+  from public, anon, authenticated, service_role;
+
+create or replace function public.hq_validate_president_distribution(
+  p_project_id text,
+  p_title text,
+  p_goal text,
+  p_description text,
+  p_acceptance_criteria text,
+  p_executor_seat_id text,
+  p_reviewer_seat_id text,
+  p_scope_boundaries text,
+  p_expected_result text,
+  p_artifact_plan text,
+  p_due_at timestamptz,
+  p_suggested_lease_seconds int,
+  p_stop_conditions text,
+  p_evidence_required text
+)
+returns void
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (select 1 from public.projects where id = p_project_id) then
+    raise exception 'room_not_found';
+  end if;
+  if char_length(trim(coalesce(p_title, ''))) not between 8 and 200
+     or char_length(trim(coalesce(p_goal, ''))) < 20
+     or char_length(trim(coalesce(p_description, ''))) < 30
+     or char_length(trim(coalesce(p_acceptance_criteria, ''))) < 30
+     or char_length(trim(coalesce(p_scope_boundaries, ''))) < 20
+     or char_length(trim(coalesce(p_expected_result, ''))) < 15
+     or char_length(trim(coalesce(p_artifact_plan, ''))) < 20
+     or char_length(trim(coalesce(p_stop_conditions, ''))) < 20
+     or char_length(trim(coalesce(p_evidence_required, ''))) < 15 then
+    raise exception 'distribution_scope_incomplete';
+  end if;
+  if p_executor_seat_id is null or p_reviewer_seat_id is null
+     or p_executor_seat_id = p_reviewer_seat_id then
+    raise exception 'reviewer_is_executor';
+  end if;
+  if not exists (
+       select 1 from public.seats
+       where id = p_executor_seat_id and enabled = true
+         and connection_status = 'connected')
+     or not exists (
+       select 1 from public.seats
+       where id = p_reviewer_seat_id and enabled = true
+         and connection_status = 'connected') then
+    raise exception 'distribution_seat_not_connected';
+  end if;
+  if p_due_at is not null and p_due_at <= now() then
+    raise exception 'distribution_due_invalid';
+  end if;
+  if p_suggested_lease_seconds is not null
+     and p_suggested_lease_seconds not between 60 and 86400 then
+    raise exception 'distribution_lease_invalid';
+  end if;
+end;
+$$;
+revoke execute on function public.hq_validate_president_distribution(
+  text,text,text,text,text,text,text,text,text,text,timestamptz,int,text,text)
+  from public, anon, authenticated, service_role;
+
+create or replace function public.distribute_hq_internal_task(
+  p_distributed_by_seat_id text,
+  p_client_request_id text,
+  p_project_id text,
+  p_title text,
+  p_goal text,
+  p_description text,
+  p_acceptance_criteria text,
+  p_executor_seat_id text,
+  p_reviewer_seat_id text,
+  p_scope_boundaries text,
+  p_expected_result text,
+  p_artifact_plan text,
+  p_due_at timestamptz default null,
+  p_suggested_lease_seconds int default 3600,
+  p_stop_conditions text default '',
+  p_evidence_required text default ''
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks;
+  v_existing public.tasks;
+begin
+  if p_distributed_by_seat_id is distinct from 'muse' then
+    raise exception 'distribute_muse_only';
+  end if;
+  if char_length(trim(coalesce(p_client_request_id, ''))) not between 8 and 120 then
+    raise exception 'distribution_client_request_id_required';
+  end if;
+  perform public.hq_validate_president_distribution(
+    p_project_id, p_title, p_goal, p_description, p_acceptance_criteria,
+    p_executor_seat_id, p_reviewer_seat_id, p_scope_boundaries,
+    p_expected_result, p_artifact_plan, p_due_at,
+    p_suggested_lease_seconds, p_stop_conditions, p_evidence_required);
+
+  select * into v_existing from public.tasks
+  where distributed_by_seat_id = 'muse'
+    and distribution_client_request_id = trim(p_client_request_id);
+  if found then
+    if v_existing.project_id is distinct from p_project_id
+       or v_existing.title is distinct from trim(p_title)
+       or v_existing.assignee_seat_id is distinct from p_executor_seat_id
+       or v_existing.reviewer_seat_id is distinct from p_reviewer_seat_id
+       or v_existing.distribution_kind <> 'president_internal' then
+      raise exception 'distribution_client_request_conflict';
+    end if;
+    return v_existing;
+  end if;
+
+  insert into public.tasks (
+    project_id, title, description, acceptance_criteria, status,
+    assignee_seat_id, scope_kind, workspace_path, workspace_access,
+    scope_files, external_actions, expected_result, reviewer_seat_id,
+    scope_version, approval_status, created_by_seat_id,
+    distributed_by_seat_id, distribution_kind,
+    distribution_client_request_id, due_at, suggested_lease_seconds,
+    stop_conditions, evidence_required
+  ) values (
+    p_project_id, trim(p_title),
+    concat_ws(E'\n\n',
+      'الهدف: ' || trim(p_goal),
+      trim(p_description),
+      'حدود النطاق الداخلية: ' || trim(p_scope_boundaries),
+      'خطة artifact: ' || trim(p_artifact_plan),
+      'الأدلة المطلوبة: ' || trim(p_evidence_required),
+      'شروط الإيقاف: ' || trim(p_stop_conditions),
+      'لا فولدر ولا ملفات ولا إرسال/نشر/صرف/تغيير حساب في هذه المهمة الداخلية. أي توسيع يحتاج اقتراح تنفيذ واعتماد Ali مرة واحدة.'),
+    trim(p_acceptance_criteria), 'مسندة',
+    p_executor_seat_id, 'internal', '', 'none',
+    '', '', trim(p_expected_result), p_reviewer_seat_id,
+    1, 'not_required', 'muse',
+    'muse', 'president_internal',
+    trim(p_client_request_id), p_due_at,
+    coalesce(p_suggested_lease_seconds, 3600),
+    trim(p_stop_conditions), trim(p_evidence_required)
+  )
+  returning * into v_task;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id, actor_seat_id, actor_label,
+    action, outcome, error_code, decision, scope_version, claim_version,
+    artifact_ref, artifact_version, summary
+  ) values (
+    v_task.id, v_task.id::text, v_task.project_id, 'muse', 'Muse',
+    'distribute', 'success', '', 'not_required', v_task.scope_version, 0,
+    '', '',
+    left('وزّع Muse الرئيس مهمة داخلية آمنة على ' ||
+      p_executor_seat_id || ' بمراجعة مستقلة من ' ||
+      p_reviewer_seat_id || '؛ لا فولدر ولا فعل خارجي ولا اعتماد Ali مطلوب لهذا النطاق الداخلي.', 500)
+  );
+  perform public.hq_log_task_activity(
+    v_task.project_id, 'Muse', 'توزيع مهمة داخلية',
+    'وزّع Muse الرئيس «' || v_task.title || '» على ' ||
+    p_executor_seat_id || ' بمراجعة ' || p_reviewer_seat_id ||
+    ' ضمن نطاق داخلي محدد؛ لا تنفيذ خارجي من مجرد التوزيع.');
+  return v_task;
+end;
+$$;
+
+create or replace function public.update_hq_president_task_scope(
+  p_task_id uuid,
+  p_expected_scope_version int,
+  p_project_id text,
+  p_title text,
+  p_goal text,
+  p_description text,
+  p_acceptance_criteria text,
+  p_executor_seat_id text,
+  p_reviewer_seat_id text,
+  p_scope_boundaries text,
+  p_expected_result text,
+  p_artifact_plan text,
+  p_due_at timestamptz default null,
+  p_suggested_lease_seconds int default 3600,
+  p_stop_conditions text default '',
+  p_evidence_required text default ''
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_old public.tasks;
+  v_task public.tasks;
+begin
+  select * into v_old from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if v_old.distribution_kind <> 'president_internal'
+     or v_old.distributed_by_seat_id is distinct from 'muse' then
+    raise exception 'president_task_only';
+  end if;
+  if v_old.cancelled_at is not null or v_old.status in ('منجزة','ملغاة') then
+    raise exception 'task_closed';
+  end if;
+  if p_expected_scope_version is distinct from v_old.scope_version then
+    raise exception 'scope_version_mismatch';
+  end if;
+  perform public.hq_validate_president_distribution(
+    p_project_id, p_title, p_goal, p_description, p_acceptance_criteria,
+    p_executor_seat_id, p_reviewer_seat_id, p_scope_boundaries,
+    p_expected_result, p_artifact_plan, p_due_at,
+    p_suggested_lease_seconds, p_stop_conditions, p_evidence_required);
+
+  update public.tasks set
+    project_id = p_project_id,
+    title = trim(p_title),
+    description = concat_ws(E'\n\n',
+      'الهدف: ' || trim(p_goal),
+      trim(p_description),
+      'حدود النطاق الداخلية: ' || trim(p_scope_boundaries),
+      'خطة artifact: ' || trim(p_artifact_plan),
+      'الأدلة المطلوبة: ' || trim(p_evidence_required),
+      'شروط الإيقاف: ' || trim(p_stop_conditions),
+      'لا فولدر ولا ملفات ولا إرسال/نشر/صرف/تغيير حساب في هذه المهمة الداخلية. أي توسيع يحتاج اقتراح تنفيذ واعتماد Ali مرة واحدة.'),
+    acceptance_criteria = trim(p_acceptance_criteria),
+    assignee_seat_id = p_executor_seat_id,
+    scope_kind = 'internal',
+    workspace_path = '',
+    workspace_access = 'none',
+    scope_files = '',
+    external_actions = '',
+    expected_result = trim(p_expected_result),
+    reviewer_seat_id = p_reviewer_seat_id,
+    scope_version = scope_version + 1,
+    approval_status = 'not_required',
+    approved_scope_version = null,
+    approval_note = '',
+    approval_decided_at = null,
+    claimed_by_seat_id = null,
+    claimed_at = null,
+    claim_expires_at = null,
+    review_status = case
+      when artifact_ref <> '' and artifact_version <> '' then 'pending'
+      else 'not_started' end,
+    reviewed_artifact_ref = '',
+    reviewed_artifact_version = '',
+    reviewed_by_seat_id = null,
+    review_note = '',
+    reviewed_at = null,
+    status = 'مسندة',
+    due_at = p_due_at,
+    suggested_lease_seconds = coalesce(p_suggested_lease_seconds, 3600),
+    stop_conditions = trim(p_stop_conditions),
+    evidence_required = trim(p_evidence_required)
+  where id = p_task_id
+  returning * into v_task;
+
+  perform public.hq_log_task_activity(
+    v_task.project_id, 'Muse', 'تعديل نطاق مهمة موزعة',
+    'عدّل Muse الرئيس نطاق «' || v_task.title || '» من نسخة ' ||
+    v_old.scope_version || ' إلى ' || v_task.scope_version ||
+    '؛ بطل GO السابق وتوقف claim حتى استلام جديد بالنطاق الجديد.');
+  return v_task;
+end;
+$$;
+
+create or replace function public.reassign_hq_president_task(
+  p_task_id uuid,
+  p_expected_scope_version int,
+  p_executor_seat_id text,
+  p_reviewer_seat_id text,
+  p_reason text
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_old public.tasks;
+  v_task public.tasks;
+begin
+  if char_length(trim(coalesce(p_reason, ''))) < 10 then
+    raise exception 'distribution_reason_required';
+  end if;
+  select * into v_old from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if v_old.distribution_kind <> 'president_internal'
+     or v_old.distributed_by_seat_id is distinct from 'muse' then
+    raise exception 'president_task_only';
+  end if;
+  if p_expected_scope_version is distinct from v_old.scope_version then
+    raise exception 'scope_version_mismatch';
+  end if;
+  if v_old.cancelled_at is not null
+     or v_old.status in ('منجزة','ملغاة','قيد التنفيذ','بانتظار الرد')
+     or v_old.claimed_by_seat_id is not null
+     or v_old.artifact_ref <> '' then
+    raise exception 'distribution_reassign_after_claim_forbidden';
+  end if;
+  if p_executor_seat_id is null or p_reviewer_seat_id is null
+     or p_executor_seat_id = p_reviewer_seat_id then
+    raise exception 'reviewer_is_executor';
+  end if;
+  if not exists (
+       select 1 from public.seats
+       where id = p_executor_seat_id and enabled = true
+         and connection_status = 'connected')
+     or not exists (
+       select 1 from public.seats
+       where id = p_reviewer_seat_id and enabled = true
+         and connection_status = 'connected') then
+    raise exception 'distribution_seat_not_connected';
+  end if;
+
+  update public.tasks set
+    assignee_seat_id = p_executor_seat_id,
+    reviewer_seat_id = p_reviewer_seat_id,
+    scope_version = scope_version + 1,
+    approval_status = 'not_required',
+    approved_scope_version = null,
+    review_status = 'not_started',
+    reviewed_artifact_ref = '',
+    reviewed_artifact_version = '',
+    reviewed_by_seat_id = null,
+    review_note = '',
+    reviewed_at = null,
+    status = 'مسندة'
+  where id = p_task_id
+  returning * into v_task;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id, actor_seat_id, actor_label,
+    action, outcome, error_code, decision, scope_version, claim_version,
+    artifact_ref, artifact_version, summary
+  ) values (
+    v_task.id, v_task.id::text, v_task.project_id, 'muse', 'Muse',
+    'reassign', 'success', '', 'not_required', v_task.scope_version,
+    v_task.claim_version, '', '',
+    left('أعاد Muse الرئيس إسناد المهمة قبل الاستلام من ' ||
+      coalesce(v_old.assignee_seat_id, 'غير مسندة') || ' إلى ' ||
+      p_executor_seat_id || ' بمراجعة ' || p_reviewer_seat_id ||
+      '. السبب: ' || trim(p_reason), 500)
+  );
+  perform public.hq_log_task_activity(
+    v_task.project_id, 'Muse', 'إعادة إسناد مهمة موزعة',
+    'أعاد Muse الرئيس إسناد «' || v_task.title || '» قبل الاستلام إلى ' ||
+    p_executor_seat_id || '؛ نسخة النطاق الآن ' || v_task.scope_version || '.');
+  return v_task;
+end;
+$$;
+
+create or replace function public.cancel_hq_president_task(
+  p_task_id uuid,
+  p_expected_scope_version int,
+  p_reason text
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_old public.tasks;
+  v_task public.tasks;
+begin
+  if char_length(trim(coalesce(p_reason, ''))) < 10 then
+    raise exception 'distribution_reason_required';
+  end if;
+  select * into v_old from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if v_old.distribution_kind <> 'president_internal'
+     or v_old.distributed_by_seat_id is distinct from 'muse' then
+    raise exception 'president_task_only';
+  end if;
+  if v_old.cancelled_at is not null then
+    if p_expected_scope_version is distinct from v_old.scope_version then
+      raise exception 'scope_version_mismatch';
+    end if;
+    return v_old;
+  end if;
+  if p_expected_scope_version is distinct from v_old.scope_version then
+    raise exception 'scope_version_mismatch';
+  end if;
+  if v_old.status in ('منجزة','قيد التنفيذ','بانتظار الرد')
+     or v_old.claimed_by_seat_id is not null
+     or v_old.artifact_ref <> '' then
+    raise exception 'distribution_cancel_after_claim_forbidden';
+  end if;
+
+  update public.tasks set
+    status = 'ملغاة',
+    cancelled_at = now(),
+    cancellation_reason = left(trim(p_reason), 2000),
+    claimed_by_seat_id = null,
+    claimed_at = null,
+    claim_expires_at = null
+  where id = p_task_id
+  returning * into v_task;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id, actor_seat_id, actor_label,
+    action, outcome, error_code, decision, scope_version, claim_version,
+    artifact_ref, artifact_version, summary
+  ) values (
+    v_task.id, v_task.id::text, v_task.project_id, 'muse', 'Muse',
+    'cancel', 'success', '', 'not_required', v_task.scope_version,
+    v_task.claim_version, '', '',
+    left('ألغى Muse الرئيس المهمة الداخلية قبل الاستلام؛ التاريخ محفوظ ولا استلام بعدها. السبب: ' ||
+      trim(p_reason), 500)
+  );
+  perform public.hq_log_task_activity(
+    v_task.project_id, 'Muse', 'إلغاء مهمة موزعة',
+    'ألغى Muse الرئيس «' || v_task.title ||
+    '» قبل الاستلام؛ لا حذف ولا إعادة كتابة تاريخ.');
+  return v_task;
+end;
+$$;
+
+revoke all on function public.distribute_hq_internal_task(
+  text,text,text,text,text,text,text,text,text,text,text,text,
+  timestamptz,int,text,text)
+  from public, anon, authenticated;
+grant execute on function public.distribute_hq_internal_task(
+  text,text,text,text,text,text,text,text,text,text,text,text,
+  timestamptz,int,text,text)
+  to service_role;
+revoke all on function public.update_hq_president_task_scope(
+  uuid,int,text,text,text,text,text,text,text,text,text,text,
+  timestamptz,int,text,text)
+  from public, anon, authenticated;
+grant execute on function public.update_hq_president_task_scope(
+  uuid,int,text,text,text,text,text,text,text,text,text,text,
+  timestamptz,int,text,text)
+  to service_role;
+revoke all on function public.reassign_hq_president_task(
+  uuid,int,text,text,text)
+  from public, anon, authenticated;
+grant execute on function public.reassign_hq_president_task(
+  uuid,int,text,text,text)
+  to service_role;
+revoke all on function public.cancel_hq_president_task(uuid,int,text)
+  from public, anon, authenticated;
+grant execute on function public.cancel_hq_president_task(uuid,int,text)
+  to service_role;
+
+commit;
+
+-- تحقق قراءة فقط بعد التطبيق (لا تشغّل الترحيل مرة ثانية لمجرد التحقق):
+-- select column_name, data_type from information_schema.columns
+-- where table_schema = 'public' and table_name = 'tasks'
+--   and column_name in ('created_by_seat_id','distributed_by_seat_id',
+--     'distribution_kind','distribution_client_request_id','due_at',
+--     'suggested_lease_seconds','stop_conditions','evidence_required',
+--     'cancelled_at','cancellation_reason')
+-- order by column_name;
+-- select conname, pg_get_constraintdef(oid) as definition
+-- from pg_constraint
+-- where conrelid in ('public.tasks'::regclass,
+--                    'public.task_evidence_events'::regclass)
+--   and conname in ('tasks_distribution_kind_check',
+--     'tasks_president_internal_check','tasks_cancelled_check',
+--     'tasks_status_check_v3','task_evidence_action_check')
+-- order by conname;
+-- select proname, pg_get_function_identity_arguments(oid) as args
+-- from pg_proc where pronamespace = 'public'::regnamespace
+--   and proname in ('distribute_hq_internal_task',
+--     'update_hq_president_task_scope','reassign_hq_president_task',
+--     'cancel_hq_president_task')
+-- order by proname;
+-- select grantee, privilege_type, routine_name
+-- from information_schema.routine_privileges
+-- where specific_schema = 'public'
+--   and routine_name in ('distribute_hq_internal_task',
+--     'update_hq_president_task_scope','reassign_hq_president_task',
+--     'cancel_hq_president_task')
+-- order by routine_name, grantee;
+-- المتوقع: الأعمدة والقيود موجودة، وتنفيذ RPCs التوزيع
+-- لـservice_role فقط (وpostgres مالكًا)، لا anon/authenticated.
+
+-- =====================================================================
+-- supabase/artifact-digest-review-package.sql (حرفيًا، آخر ترحيل)
+-- =====================================================================
+
+-- مقر فريق AI — بصمة محتوى artifact وحزمة مراجعة مسجلة
+-- =====================================================================
+-- ترحيل idempotent-shaped منفصل لمشروع ai-team-hq القائم، بعد
+-- task-approvals.sql وtask-evidence.sql وpresident-task-distribution.sql.
+-- لا يُطبق تلقائيًا من هذا الملف؛ Ali يلصقه مرة واحدة في SQL Editor
+-- بعد التحقق الحي من المشروع/الأسطر/الأول والآخر، ثم يُنشر muse-bridge
+-- المحدث. لا يُعاد تشغيله لمجرد التحقق؛ أسفل الملف SELECTs قرائية.
+--
+-- لماذا؟
+-- artifact_version ليبل نسخة (مثل v1)؛ محتوى مختلف تحت الاسم نفسه
+-- كان يمكن أن يمر كأنه المعتمد. من هذا الترحيل:
+-- - التسليم يشترط artifact_digest بصيغة sha256:<64 hex> لمحتوى
+--   artifact الفعلي أو manifest قانوني (مفاتيح مرتبة، UTF-8،
+--   سطور LF). Antigravity يسلّم بصمة manifestه أصلًا في
+--   artifact_version؛ الجسر يعتمدها بصمة إن غاب الحقل، وSQL
+--   يشترط الحقل نفسه دائمًا فلا ليبل وحده.
+-- - المراجعة GO/NO-GO تردد artifact_digest حرفيًا؛ اختلافه
+--   artifact_digest_mismatch. نسخة قديمة مسلمة بلا بصمة لا تُغلق
+--   بمراجعة جديدة: مسار التوافق الوحيد المعلن إعادة تسليم نفس
+--   المرجع/النسخة مع البصمة (باستلام سارٍ)، ثم حزمة مسجلة.
+--   المهام المغلقة تاريخيًا بلا بصمة تبقى كما هي ولا تُفتح.
+-- - حزمة المراجعة تُسجل قبل الحكم بحدث review_package_generated
+--   في task_evidence_events: package_id مولد خادميًا، task،
+--   artifact ref/version/digest، كرسي التوليد (actor)، وقت
+--   الخادم، وبصمة SHA-256 لنص الحزمة القانوني. ترويسة التسجيل
+--   خارج النص القانوني فلا تدخل بصمتها في نفسها.
+-- - المراجعة بلا حزمة مسجلة review_package_not_registered،
+--   وببصمة حزمة مختلفة عن المسجلة (حزمة معدلة بعد التوليد)
+--   review_package_digest_mismatch، وحزمة سابقة لإعادة التسليم
+--   أو لنسخة نطاق أخرى review_package_stale.
+-- - منفذ النتيجة لا يولّد حزمة مراجعتها بنفسه.
+--
+-- حدود الصدق:
+-- - البصمة تربط الحكم بالمحتوى/المانيفست الذي سلّمه المنفذ
+--   وفحصه المراجع؛ قاعدة البيانات لا تجلب محتوى artifact الخارجي
+--   ولا تثبت صحته. على المراجع حساب بصمة ما فحصه فعلًا.
+-- - السجل append-only داخلي كما في task-evidence.sql، لا توقيع
+--   تشفيري مستقل، وهوية Instinct بسر عائلة مشترك حتى فصل الأسرار.
+--
+-- الأمان:
+-- - anon: لا شيء. authenticated (Ali): قراءة المهام والأدلة عبر
+--   RLS القائمة فقط، لا كتابة مباشرة ولا تنفيذ RPCs التسليم/
+--   المراجعة/تسجيل الحزمة.
+-- - service_role وحده ينفذ submit/review/register/record RPCs
+--   عبر الجسر بعد مطابقة سر الكرسي. لا insert/update/delete
+--   مباشر على جدول الأدلة لأي دور API.
+
+begin;
+
+-- ---------- أعمدة البصمة والحزمة ----------
+alter table public.tasks
+  add column if not exists artifact_digest text not null default '',
+  add column if not exists review_package_id uuid,
+  add column if not exists review_package_digest text not null default '',
+  add column if not exists reviewed_artifact_digest text not null default '',
+  add column if not exists reviewed_package_id uuid,
+  add column if not exists reviewed_package_digest text not null default '';
+
+alter table public.task_evidence_events
+  add column if not exists artifact_digest text not null default '',
+  add column if not exists package_id uuid,
+  add column if not exists package_digest text not null default '';
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint
+                 where conname = 'tasks_artifact_digest_format_check') then
+    alter table public.tasks add constraint tasks_artifact_digest_format_check
+      check (
+        (artifact_digest = '' or artifact_digest ~ '^sha256:[0-9a-f]{64}$')
+        and (review_package_digest = ''
+             or review_package_digest ~ '^sha256:[0-9a-f]{64}$')
+        and (reviewed_artifact_digest = ''
+             or reviewed_artifact_digest ~ '^sha256:[0-9a-f]{64}$')
+        and (reviewed_package_digest = ''
+             or reviewed_package_digest ~ '^sha256:[0-9a-f]{64}$')
+        and ((review_package_id is null) = (review_package_digest = ''))
+        and ((reviewed_package_id is null) = (reviewed_package_digest = ''))
+      );
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conname = 'tasks_review_digest_binding_check') then
+    -- مهام مغلقة تاريخيًا بلا بصمة تبقى صالحة؛ أي مراجعة جديدة
+    -- عبر RPC أدناه تشترط البصمة والحزمة، وإن وُجدت بصمة فالحكم
+    -- المسجل مربوط بها وبحزمة مسجلة حتمًا.
+    alter table public.tasks add constraint tasks_review_digest_binding_check
+      check (
+        review_status not in ('go','no_go')
+        or artifact_digest = ''
+        or (
+          reviewed_artifact_digest = artifact_digest
+          and reviewed_package_id is not null
+          and reviewed_package_digest ~ '^sha256:[0-9a-f]{64}$'
+        )
+      );
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conname = 'task_evidence_digest_format_check') then
+    alter table public.task_evidence_events
+      add constraint task_evidence_digest_format_check
+      check (
+        (artifact_digest = '' or artifact_digest ~ '^sha256:[0-9a-f]{64}$')
+        and (package_digest = '' or package_digest ~ '^sha256:[0-9a-f]{64}$')
+        and (action <> 'review_package_generated' or outcome <> 'success'
+             or (package_id is not null
+                 and package_digest ~ '^sha256:[0-9a-f]{64}$'
+                 and artifact_digest ~ '^sha256:[0-9a-f]{64}$'))
+      );
+  end if;
+end;
+$$;
+
+-- فعل توليد الحزمة ينضم لأفعال الأدلة القائمة (منها توزيع الرئيس)
+-- من غير حذف أي فعل سابق.
+alter table public.task_evidence_events
+  drop constraint if exists task_evidence_action_check;
+alter table public.task_evidence_events
+  add constraint task_evidence_action_check
+  check (action in (
+    'claim','submit','review','approval','scope',
+    'distribute','reassign','cancel','review_package_generated'));
+
+create index if not exists task_evidence_package_idx
+  on public.task_evidence_events(package_id)
+  where package_id is not null;
+create index if not exists tasks_review_package_idx
+  on public.tasks(review_package_id)
+  where review_package_id is not null;
+
+-- تغيير نسخة النطاق أو artifact يبطل مؤشر آخر حزمة مسجلة وربط
+-- الحكم السابق بالبصمة/الحزمة؛ حدث الحزمة نفسه يبقى في السجل
+-- append-only ولا يُحذف، لكنه يصبح stale للمراجعة الجديدة.
+create or replace function public.hq_clear_review_package_on_change()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.scope_version is distinct from old.scope_version
+     or new.artifact_ref is distinct from old.artifact_ref
+     or new.artifact_version is distinct from old.artifact_version
+     or new.artifact_digest is distinct from old.artifact_digest then
+    new.review_package_id := null;
+    new.review_package_digest := '';
+    new.reviewed_artifact_digest := '';
+    new.reviewed_package_id := null;
+    new.reviewed_package_digest := '';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists tasks_clear_review_package on public.tasks;
+create trigger tasks_clear_review_package
+  before update of scope_version, artifact_ref, artifact_version, artifact_digest
+  on public.tasks
+  for each row execute function public.hq_clear_review_package_on_change();
+
+revoke execute on function public.hq_clear_review_package_on_change()
+  from public, anon, authenticated, service_role;
+
+-- ---------- تسجيل محاولة أدلة ببصمة وحزمة ----------
+-- توقيع موسع يحل محل القديم؛ الجسر المحدث وحده يناديه بعد نتيجة
+-- RPC الأصلية، فدليل الرفض لا يتراجع مع exception المعاملة.
+drop function if exists public.record_hq_task_evidence(
+  text,text,text,text,text,text,bigint,text,text,text);
+
+create or replace function public.record_hq_task_evidence(
+  p_attempted_task_id text,
+  p_actor_seat_id text,
+  p_action text,
+  p_outcome text,
+  p_error_code text default '',
+  p_decision text default '',
+  p_claim_version bigint default null,
+  p_artifact_ref text default '',
+  p_artifact_version text default '',
+  p_summary text default '',
+  p_artifact_digest text default '',
+  p_package_id uuid default null,
+  p_package_digest text default ''
+)
+returns public.task_evidence_events
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks;
+  v_event public.task_evidence_events;
+  v_attempted text := left(trim(coalesce(p_attempted_task_id, '')), 120);
+  v_actor text := left(trim(coalesce(p_actor_seat_id, '')), 120);
+  v_actor_label text := '';
+  v_error text := left(trim(coalesce(p_error_code, '')), 120);
+  v_digest text := trim(coalesce(p_artifact_digest, ''));
+  v_package_digest text := trim(coalesce(p_package_digest, ''));
+begin
+  if v_attempted = '' then
+    raise exception 'attempted_task_id_required';
+  end if;
+  if p_action not in ('claim','submit','review','review_package_generated') then
+    raise exception 'invalid_evidence_action';
+  end if;
+  if p_outcome not in ('success','rejected') then
+    raise exception 'invalid_evidence_outcome';
+  end if;
+  if p_outcome = 'success' and v_error <> '' then
+    raise exception 'evidence_success_has_error';
+  end if;
+  if p_outcome = 'rejected' and v_error = '' then
+    raise exception 'evidence_rejection_code_required';
+  end if;
+  if coalesce(p_decision, '') not in ('','go','no_go') then
+    raise exception 'invalid_evidence_decision';
+  end if;
+  if v_digest <> '' and v_digest !~ '^sha256:[0-9a-f]{64}$' then
+    v_digest := '';
+  end if;
+  if v_package_digest <> ''
+     and v_package_digest !~ '^sha256:[0-9a-f]{64}$' then
+    v_package_digest := '';
+  end if;
+  select left(name, 160) into v_actor_label
+  from public.seats where id = v_actor;
+  if v_actor = '' or v_actor_label is null then
+    raise exception 'evidence_actor_not_found';
+  end if;
+
+  if v_attempted ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    select * into v_task
+    from public.tasks
+    where id = v_attempted::uuid;
+  end if;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id,
+    actor_seat_id, actor_label, action, outcome, error_code, decision,
+    scope_version, claim_version, artifact_ref, artifact_version,
+    artifact_digest, package_id, package_digest, summary
+  ) values (
+    v_task.id,
+    v_attempted,
+    v_task.project_id,
+    v_actor,
+    v_actor_label,
+    p_action,
+    p_outcome,
+    case when p_outcome = 'success' then '' else v_error end,
+    coalesce(p_decision, ''),
+    v_task.scope_version,
+    coalesce(p_claim_version, v_task.claim_version),
+    left(trim(coalesce(nullif(p_artifact_ref, ''), v_task.artifact_ref, '')), 1000),
+    left(trim(coalesce(nullif(p_artifact_version, ''), v_task.artifact_version, '')), 500),
+    coalesce(nullif(v_digest, ''), v_task.artifact_digest, ''),
+    p_package_id,
+    v_package_digest,
+    left(trim(coalesce(p_summary, '')), 500)
+  )
+  returning * into v_event;
+
+  return v_event;
+end;
+$$;
+
+revoke execute on function public.record_hq_task_evidence(
+  text,text,text,text,text,text,bigint,text,text,text,text,uuid,text
+) from public, anon, authenticated, service_role;
+grant execute on function public.record_hq_task_evidence(
+  text,text,text,text,text,text,bigint,text,text,text,text,uuid,text
+) to service_role;
+
+-- ---------- تسليم ببصمة محتوى إلزامية ----------
+drop function if exists public.submit_hq_task_artifact(
+  uuid,text,bigint,text,text,text);
+
+create or replace function public.submit_hq_task_artifact(
+  p_task_id uuid,
+  p_seat_id text,
+  p_claim_version bigint,
+  p_artifact_ref text,
+  p_artifact_version text,
+  p_result_summary text default '',
+  p_artifact_digest text default ''
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks;
+  v_digest text := trim(coalesce(p_artifact_digest, ''));
+begin
+  if coalesce(trim(p_artifact_ref), '') = ''
+     or coalesce(trim(p_artifact_version), '') = '' then
+    raise exception 'artifact_version_required';
+  end if;
+  if v_digest !~ '^sha256:[0-9a-f]{64}$' then
+    raise exception 'artifact_digest_required';
+  end if;
+  select * into v_task from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if public.hq_task_requires_approval(
+       v_task.scope_kind, v_task.workspace_path,
+       v_task.workspace_access, v_task.external_actions)
+     and not (v_task.approval_status = 'approved'
+              and v_task.approved_scope_version = v_task.scope_version) then
+    raise exception 'task_not_approved';
+  end if;
+  if v_task.claimed_by_seat_id is distinct from p_seat_id
+     or v_task.claim_version is distinct from p_claim_version then
+    raise exception 'claim_version_mismatch';
+  end if;
+  if v_task.claim_expires_at is null or v_task.claim_expires_at <= now() then
+    raise exception 'claim_lease_expired';
+  end if;
+
+  update public.tasks set
+    artifact_ref = left(trim(p_artifact_ref), 1000),
+    artifact_version = left(trim(p_artifact_version), 500),
+    artifact_digest = v_digest,
+    artifact_submitted_by_seat_id = p_seat_id,
+    artifact_submitted_at = now(),
+    result_summary = left(trim(coalesce(p_result_summary, '')), 4000),
+    review_status = 'pending',
+    reviewed_artifact_ref = '',
+    reviewed_artifact_version = '',
+    reviewed_artifact_digest = '',
+    reviewed_package_id = null,
+    reviewed_package_digest = '',
+    review_package_id = null,
+    review_package_digest = '',
+    reviewed_by_seat_id = null,
+    review_note = '',
+    reviewed_at = null,
+    status = 'بانتظار الرد'
+  where id = p_task_id
+  returning * into v_task;
+
+  perform public.hq_log_task_activity(
+    v_task.project_id, p_seat_id, 'تسليم نتيجة مهمة',
+    'سلّم «' || v_task.title || '» مرجع ' || v_task.artifact_ref ||
+    ' نسخة ' || v_task.artifact_version ||
+    ' بصمة محتوى ' || left(v_task.artifact_digest, 19) || '…' ||
+    '؛ أي GO أو حزمة مراجعة سابقة لا تسري على هذا التسليم،' ||
+    ' والمراجعة المستقلة بحزمة مسجلة منتظرة.');
+  return v_task;
+end;
+$$;
+
+revoke execute on function public.submit_hq_task_artifact(
+  uuid,text,bigint,text,text,text,text
+) from public, anon, authenticated, service_role;
+grant execute on function public.submit_hq_task_artifact(
+  uuid,text,bigint,text,text,text,text
+) to service_role;
+
+-- ---------- تسجيل حزمة مراجعة بحدث خادمي ----------
+create or replace function public.register_hq_review_package(
+  p_task_id uuid,
+  p_generating_seat_id text,
+  p_package_digest text,
+  p_artifact_ref text,
+  p_artifact_version text,
+  p_artifact_digest text
+)
+returns public.task_evidence_events
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks;
+  v_event public.task_evidence_events;
+  v_actor_label text := '';
+  v_package_digest text := trim(coalesce(p_package_digest, ''));
+  v_digest text := trim(coalesce(p_artifact_digest, ''));
+begin
+  if v_package_digest !~ '^sha256:[0-9a-f]{64}$' then
+    raise exception 'review_package_digest_mismatch';
+  end if;
+  select left(name, 160) into v_actor_label
+  from public.seats where id = p_generating_seat_id;
+  if v_actor_label is null then
+    raise exception 'seat_not_found';
+  end if;
+  select * into v_task from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if v_task.artifact_ref = '' or v_task.artifact_version = '' then
+    raise exception 'artifact_missing';
+  end if;
+  if v_task.artifact_digest !~ '^sha256:[0-9a-f]{64}$' then
+    raise exception 'artifact_digest_required';
+  end if;
+  if trim(coalesce(p_artifact_ref, '')) <> v_task.artifact_ref
+     or trim(coalesce(p_artifact_version, '')) <> v_task.artifact_version then
+    raise exception 'review_artifact_version_mismatch';
+  end if;
+  if v_digest <> v_task.artifact_digest then
+    raise exception 'artifact_digest_mismatch';
+  end if;
+  if p_generating_seat_id = v_task.artifact_submitted_by_seat_id then
+    raise exception 'review_package_generator_is_executor';
+  end if;
+  if v_task.review_status in ('go','no_go') then
+    raise exception 'review_already_decided';
+  end if;
+
+  insert into public.task_evidence_events (
+    task_id, attempted_task_id, project_id,
+    actor_seat_id, actor_label, action, outcome, error_code, decision,
+    scope_version, claim_version, artifact_ref, artifact_version,
+    artifact_digest, package_id, package_digest, summary
+  ) values (
+    v_task.id, v_task.id::text, v_task.project_id,
+    p_generating_seat_id, v_actor_label,
+    'review_package_generated', 'success', '', '',
+    v_task.scope_version, v_task.claim_version,
+    v_task.artifact_ref, v_task.artifact_version,
+    v_task.artifact_digest, gen_random_uuid(), v_package_digest,
+    'سُجلت حزمة مراجعة ببصمة قانونية على artifact الحالي؛ ' ||
+    'الحزمة غير المسجلة أو المعدلة بعد التوليد لا تُقبل للمراجعة.'
+  )
+  returning * into v_event;
+
+  update public.tasks set
+    review_package_id = v_event.package_id,
+    review_package_digest = v_event.package_digest
+  where id = p_task_id;
+
+  return v_event;
+end;
+$$;
+
+revoke execute on function public.register_hq_review_package(
+  uuid,text,text,text,text,text
+) from public, anon, authenticated, service_role;
+grant execute on function public.register_hq_review_package(
+  uuid,text,text,text,text,text
+) to service_role;
+
+-- ---------- مراجعة تردد البصمة والحزمة المسجلة ----------
+drop function if exists public.review_hq_task(
+  uuid,text,text,text,text,text);
+
+create or replace function public.review_hq_task(
+  p_task_id uuid,
+  p_reviewer_seat_id text,
+  p_decision text,
+  p_artifact_ref text,
+  p_artifact_version text,
+  p_note text default '',
+  p_artifact_digest text default '',
+  p_package_id uuid default null,
+  p_package_digest text default ''
+)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks;
+  v_package public.task_evidence_events;
+  v_digest text := trim(coalesce(p_artifact_digest, ''));
+  v_package_digest text := trim(coalesce(p_package_digest, ''));
+begin
+  if p_decision not in ('go','no_go') then
+    raise exception 'invalid_review_decision';
+  end if;
+  if not exists (select 1 from public.seats where id = p_reviewer_seat_id) then
+    raise exception 'seat_not_found';
+  end if;
+  select * into v_task from public.tasks where id = p_task_id for update;
+  if not found then raise exception 'task_not_found'; end if;
+  if public.hq_task_requires_approval(
+       v_task.scope_kind, v_task.workspace_path,
+       v_task.workspace_access, v_task.external_actions)
+     and not (v_task.approval_status = 'approved'
+              and v_task.approved_scope_version = v_task.scope_version) then
+    raise exception 'task_not_approved';
+  end if;
+  if v_task.artifact_ref = '' or v_task.artifact_version = '' then
+    raise exception 'artifact_missing';
+  end if;
+  if trim(coalesce(p_artifact_ref, '')) <> v_task.artifact_ref
+     or trim(coalesce(p_artifact_version, '')) <> v_task.artifact_version then
+    raise exception 'review_artifact_version_mismatch';
+  end if;
+  -- نسخة قديمة بلا بصمة لا تُغلق هنا؛ إعادة التسليم بالبصمة أولًا.
+  if v_task.artifact_digest !~ '^sha256:[0-9a-f]{64}$' then
+    raise exception 'artifact_digest_required';
+  end if;
+  if v_digest <> v_task.artifact_digest then
+    raise exception 'artifact_digest_mismatch';
+  end if;
+  if p_package_id is null
+     or v_package_digest !~ '^sha256:[0-9a-f]{64}$' then
+    raise exception 'review_package_not_registered';
+  end if;
+  select * into v_package
+  from public.task_evidence_events
+  where package_id = p_package_id
+    and action = 'review_package_generated'
+    and outcome = 'success';
+  if not found or v_package.task_id is distinct from p_task_id then
+    raise exception 'review_package_not_registered';
+  end if;
+  if v_package.package_digest <> v_package_digest then
+    raise exception 'review_package_digest_mismatch';
+  end if;
+  if v_package.artifact_ref <> v_task.artifact_ref
+     or v_package.artifact_version <> v_task.artifact_version
+     or v_package.artifact_digest <> v_task.artifact_digest
+     or v_package.scope_version is distinct from v_task.scope_version
+     or (v_task.artifact_submitted_at is not null
+         and v_package.occurred_at < v_task.artifact_submitted_at) then
+    raise exception 'review_package_stale';
+  end if;
+  if p_reviewer_seat_id = v_task.artifact_submitted_by_seat_id
+     or p_reviewer_seat_id = v_task.claimed_by_seat_id then
+    raise exception 'reviewer_is_executor';
+  end if;
+  if v_task.reviewer_seat_id is not null
+     and v_task.reviewer_seat_id <> p_reviewer_seat_id then
+    raise exception 'reviewer_mismatch';
+  end if;
+
+  update public.tasks set
+    reviewer_seat_id = p_reviewer_seat_id,
+    review_status = p_decision,
+    reviewed_artifact_ref = artifact_ref,
+    reviewed_artifact_version = artifact_version,
+    reviewed_artifact_digest = artifact_digest,
+    reviewed_package_id = p_package_id,
+    reviewed_package_digest = v_package_digest,
+    reviewed_by_seat_id = p_reviewer_seat_id,
+    review_note = left(trim(coalesce(p_note, '')), 2000),
+    reviewed_at = now(),
+    status = case when p_decision = 'go' then 'منجزة' else 'قيد التنفيذ' end,
+    claimed_by_seat_id = case when p_decision = 'go' then null else claimed_by_seat_id end,
+    claimed_at = case when p_decision = 'go' then null else claimed_at end,
+    claim_expires_at = case when p_decision = 'go' then null else claim_expires_at end
+  where id = p_task_id
+  returning * into v_task;
+
+  perform public.hq_log_task_activity(
+    v_task.project_id, p_reviewer_seat_id, 'مراجعة مستقلة لمهمة',
+    case when p_decision = 'go' then 'GO' else 'NO-GO' end ||
+    ' على «' || v_task.title || '» مرجع ' || v_task.artifact_ref ||
+    ' نسخة ' || v_task.artifact_version ||
+    ' بصمة محتوى ' || left(v_task.artifact_digest, 19) || '…' ||
+    ' بحزمة مسجلة ' || left(p_package_id::text, 8) || '… بالضبط.' ||
+    case when trim(coalesce(p_note, '')) <> ''
+      then ' ملاحظة المراجع: ' || left(trim(p_note), 500) else '' end);
+  return v_task;
+end;
+$$;
+
+revoke execute on function public.review_hq_task(
+  uuid,text,text,text,text,text,text,uuid,text
+) from public, anon, authenticated, service_role;
+grant execute on function public.review_hq_task(
+  uuid,text,text,text,text,text,text,uuid,text
+) to service_role;
+
+-- صلاحيات الجداول كما هي مقصودة: قراءة authenticated عبر RLS
+-- القائمة، ولا كتابة مباشرة على الأدلة لأي دور API. إعادة تأكيد
+-- صريحة حتى لا يرث الترحيل منحًا أوسع من تجربة سابقة.
+revoke insert, update, delete, truncate, references, trigger
+  on public.task_evidence_events from anon, authenticated, service_role;
+grant select on public.task_evidence_events to authenticated;
+grant select on public.task_evidence_events to service_role;
+
+commit;
+
+-- تحقق قراءة فقط بعد التطبيق (لا تشغّل الترحيل مرة ثانية للتحقق):
+-- select column_name, data_type from information_schema.columns
+-- where table_schema = 'public'
+--   and ((table_name = 'tasks' and column_name in
+--     ('artifact_digest','review_package_id','review_package_digest',
+--      'reviewed_artifact_digest','reviewed_package_id',
+--      'reviewed_package_digest'))
+--    or (table_name = 'task_evidence_events' and column_name in
+--     ('artifact_digest','package_id','package_digest')))
+-- order by table_name, column_name;
+-- select conname, pg_get_constraintdef(oid) as definition
+-- from pg_constraint
+-- where conrelid in ('public.tasks'::regclass,
+--                    'public.task_evidence_events'::regclass)
+--   and conname in ('tasks_artifact_digest_format_check',
+--     'tasks_review_digest_binding_check',
+--     'task_evidence_digest_format_check','task_evidence_action_check')
+-- order by conname;
+-- select proname, pg_get_function_identity_arguments(oid) as args
+-- from pg_proc where pronamespace = 'public'::regnamespace
+--   and proname in ('submit_hq_task_artifact','review_hq_task',
+--     'register_hq_review_package','record_hq_task_evidence')
+-- order by proname, args;
+-- select grantee, privilege_type, routine_name
+-- from information_schema.routine_privileges
+-- where specific_schema = 'public'
+--   and routine_name in ('submit_hq_task_artifact','review_hq_task',
+--     'register_hq_review_package','record_hq_task_evidence')
+-- order by routine_name, grantee;
+-- المتوقع: تنفيذ RPCs الأربعة لـservice_role فقط (وpostgres مالكًا)،
+-- لا anon/authenticated، وSELECT فقط على جدول الأدلة.

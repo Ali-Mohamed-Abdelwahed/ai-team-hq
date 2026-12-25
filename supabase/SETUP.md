@@ -744,13 +744,87 @@ Muse موصول بالمقر توصيلًا حقيقيًا، ولا يُطلب �
    `hq_antigravity_scope_files_valid` من الخطوة 5، فلا يسبقها.
 7. `supabase/discussion-cancel.sql` — جديد ومنفصل، لا يعتمد على
    5 أو 6 ولا يُدمج في ملف الاقتراحات؛ زر إلغاء جلسة النقاش لا
-   يصبح حيًا قبل تشغيله. `schema.sql` يضمّنه حرفيًا في آخره
-   لمشروع جديد.
+   يصبح حيًا قبل تشغيله.
+8. `supabase/president-task-distribution.sql` — توزيع الرئيس،
+   بعد الاقتراحات والأدلة.
+9. `supabase/artifact-digest-review-package.sql` — بصمة محتوى
+   artifact وحزمة مراجعة مسجلة، آخر ترحيل؛ `schema.sql`
+   يضمّنه حرفيًا في آخره لمشروع جديد. محلي غير مطبق بعد:
+   لا تسليم/مراجعة بالبصمة حيًا قبل لصق Ali ونشر الجسر.
 
 سياق ذاكرة الغرفة المضغوط وPWA لا SQL لهما. ترتيب النشر الأسلم:
-SQL 5 ثم 6 ثم 7، ثم نشر Edge Functions (`muse-bridge` و
+SQL بالترتيب أعلاه حتى 9، ثم نشر Edge Functions (`muse-bridge` و
 `dispatch-gemini`)، ثم واجهة GitHub Pages، ثم تحديث عامل
 Muse/Instinct ومراقب Antigravity على الجهاز، ثم القبول الحي
 المفصل في `INTEGRATION.md`. منفذ Antigravity يبقى
 `task_executor_enabled: false` على الجهاز حتى محاكاة وقبول
 الفولدر التجريبي.
+
+## توزيع مهام الرئيس Muse بنطاق محدد (محلي، غير مطبق بعد)
+
+`supabase/president-task-distribution.sql` ترحيل منفصل idempotent
+يُشغَّل مرة واحدة بعد `task-approvals.sql` و`task-evidence.sql`
+و`task-proposals.sql`، في مشروع `ai-team-hq`
+(ref `lubapvolggsooicgvndt`) فقط — لا مشروع رادار المنح.
+Ali يلصقه بنفسه وMuse يتحقق حيًا من المشروع وعدد الأسطر
+وأول/آخر سطر والبصمة قبل Run واحد:
+
+- 735 سطرًا.
+- SHA-256:
+  `05c47c67795c7622565af8e00d8e2d455741f3f6614ad3816bc85918abb05436`
+- أول سطر: `-- مقر فريق AI — توزيع مهام الرئيس Muse بنطاق محدد`
+- آخر سطر:
+  `-- لـservice_role فقط (وpostgres مالكًا)، لا anon/authenticated.`
+
+يضيف `created_by_seat_id`/`distributed_by_seat_id`/
+`distribution_kind`/`due_at`/`suggested_lease_seconds`/
+`stop_conditions`/`evidence_required`/حقول الإلغاء، وأحداث أدلة
+`distribute`/`reassign`/`cancel`، وأربع RPCs لـ`service_role`
+وحده: توزيع داخلي، تعديل نطاق، إعادة إسناد، إلغاء — كلها
+لـ`muse` فقط وبنطاق داخلي آمن. لا دالة تعتمد مهمة تنفيذية:
+التنفيذي يبقى اقتراحًا ببوابة نائب مستقل ثم اعتماد Ali مرة
+واحدة عبر `task-proposals.sql` الحالي. بعد نجاح SQL تُنشر
+`muse-bridge` والواجهة ويُحدَّث helper، ثم قبول حي: رسالة
+`originate` واحدة، مهمة داخلية واحدة بمنفذ ومراجع، واقتراح
+تنفيذي واحد يثبت أنه غير قابل للاستلام قبل اعتماد Ali.
+استعلامات التحقق القرائية معلّقة في آخر ملف SQL نفسه.
+
+## بصمة محتوى artifact وحزمة مراجعة مسجلة (محلي، غير مطبق بعد)
+
+`supabase/artifact-digest-review-package.sql` ترحيل منفصل
+idempotent-shaped يُشغَّل مرة واحدة بعد `task-approvals.sql`
+و`task-evidence.sql` و`president-task-distribution.sql`، في
+مشروع `ai-team-hq` (ref `lubapvolggsooicgvndt`) فقط — لا رادار
+المنح. Ali يلصقه بنفسه وMuse يتحقق حيًا من المشروع وعدد
+الأسطر وأول/آخر سطر والبصمة قبل Run واحد:
+
+- 607 أسطر.
+- SHA-256:
+  `cf1253faf9ae1f2f9a56f688999634a9313b8535adc22f52f5ddfb4212fb7077`
+- أول سطر: `-- مقر فريق AI — بصمة محتوى artifact وحزمة مراجعة مسجلة`
+- آخر سطر: `-- لا anon/authenticated، وSELECT فقط على جدول الأدلة.`
+
+التسليم يشترط `artifact_digest` بصيغة `sha256:<64 hex>` لمحتوى
+فعلي أو manifest قانوني (مفاتيح مرتبة، UTF-8، سطور LF)؛
+Antigravity بصمة manifestه في `artifact_version` يعتمدها الجسر
+بصمةً إن غاب الحقل. حزمة المراجعة تُسجل بحدث
+`review_package_generated` (package_id خادمي، مهمة، artifact
+وبصمته، كرسي توليد غير المنفذ، وقت خادم، بصمة نص قانوني)،
+والمراجعة تردد بصمة المحتوى والحزمة: اختلاف المحتوى
+`artifact_digest_mismatch`، غير المسجلة
+`review_package_not_registered`، المعدلة بعد التوليد
+`review_package_digest_mismatch`، والسابقة لإعادة تسليم/نطاق
+`review_package_stale`. نسخة قديمة بلا بصمة لا تُغلق بمراجعة
+جديدة؛ إعادة تسليم نفس المرجع/النسخة مع البصمة هي التوافق
+الوحيد، والمغلقة تاريخيًا تبقى كما هي. RPCs التسليم/المراجعة/
+التسجيل/تسجيل الأدلة لـ`service_role` وحده، و`authenticated`
+قراءة عبر RLS فقط، وجدول الأدلة append-only بلا كتابة مباشرة.
+
+ترتيب النشر: SQL هذا أولًا، ثم نشر `muse-bridge` والواجهة
+المختصرة مرة واحدة، ثم تحديث helper الحي بأوامر
+`task-submit`/`review-package-generate`/`task-review` بالحقول
+الجديدة (موثقة في `ADAPTERS.md`)، ثم قبول حي: تسليم ببصمة،
+توليد حزمة، رفض غير مسجلة/معدلة/بصمة غلط، وGO صحيح واحد.
+قبل SQL والجسر معًا لا تُدّعى الميزة حية؛ الجسر الجديد قبل
+SQL يرجع 503 صريحًا على التسليم/المراجعة ولا يغير حالة.
+استعلامات التحقق القرائية معلّقة في آخر ملف SQL نفسه.

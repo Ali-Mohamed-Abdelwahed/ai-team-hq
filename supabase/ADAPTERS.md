@@ -140,14 +140,79 @@
      فتكمل إعادة النداء التعليم فقط دون إدخال ثانٍ.
    - `fail` بمعرّف التسليم وسبب: يعلّم `pending/processing`
      فاشلًا بسبب آمن مختصر منقّى من أي سر، ولا يمس تسليمًا رُد عليه.
+   - `originate` بدء رسالة فريق من Muse الرئيس نفسه:
+     `{ room_id, body, idempotency_key?, seat_id: "muse" }`.
+     لكرسي `muse` وحده؛ Instinct ١/٢ وAntigravity يرجعون
+     `403 originate_muse_only` حتى بسرهم الصحيح، وسر عائلة
+     Muse/Instinct على كرسي Antigravity يرجع 401 كالمعتاد.
+     المرسل يثبته الجسر `agent / muse / Muse` بحالة توجيه
+     «رسالة بدأها Muse عبر الجسر»، فتظهر في الواجهة من Muse
+     لا من Ali. أي حقل `sender_*` أو `recipients` أو `mentions`
+     أو `agent_session_id/agent_exchange/routing_status` من
+     العميل يُرفض 400؛ المستلمون من منشن النص بنفس
+     `parseAgentMentions` في `reply` مع استبعاد Muse نفسه،
+     و`@all` ليست منشن عضو في هذا المسار. الغرفة يجب أن توجد
+     في `projects` وإلا 404، والنص ١–٨٠٠٠ حرف بعد القص.
+     التسليمات يصنعها trigger `create_message_deliveries`
+     الحالي وحده: المتصل `pending` بadapter طريقه، وغير المتصل
+     `unconnected/none` بصدق، ولا إدخال تسليم يدوي مزدوج في
+     الجسر. إن ذُكر Gemini يُستدعى `dispatch-gemini` خادميًا
+     كما في `reply` ويرجع `gemini_dispatch`:
+     `requested/not_mentioned/not_configured/failed`؛ نجاح
+     الاستدعاء لا يعني أن Gemini رد. لا بطاقة مهمة ولا اعتماد
+     Ali ولا قرار ولا فعل خارجي ينشأ من `originate`.
+     `idempotency_key` UUID اختياري يصبح معرّف الرسالة نفسه:
+     إعادة المحاولة بالغرفة والنص والمستلمين أنفسهم ترجع
+     `already_originated: true` بلا رسالة أو تنبيه Gemini ثانٍ،
+     والمفتاح نفسه بمحتوى مختلف 409 `idempotency_conflict`.
+     بلا مفتاح، إعادة نداء بعد timeout غير مؤكد قد تكرر
+     الرسالة؛ لذلك helper يولّد مفتاحًا أو يقبله صراحة.
+     حد المعدل ٥ رسائل بدء في الدقيقة محسوبًا من رسائل
+     `sender_seat_id=muse` بحالة توجيه البدء في آخر ٦٠ ثانية،
+     بلا جدول أو SQL جديد؛ فحص المعدل والإدخال ليسا معاملة
+     واحدة فقد تتجاوز نداءات متزامنة الحد قليلًا. بمنشن تُحسب
+     الرسالة تبادلًا في جلسة الأعضاء: تنضم للجلسة النشطة في
+     الغرفة بعدّها التالي أو تبدأ جلسة بعدّ ١ عبر trigger،
+     وإن كان العد التالي سيبلغ ١٢ تُرفض 409
+     `originate_exchange_cap` قبل الإدخال لأن trigger عند ١٢
+     ينهي الجلسة بلا تسليمات. بلا منشن إعلان فقط: لا جلسة ولا
+     تسليمات. زر «وقف كلام الأعضاء» ينهي الجلسة الجارية؛
+     `originate` لاحق مقصود من الرئيس يبدأ جلسة جديدة بعدّ ١
+     كما يفعل رد عضو بعد الإيقاف، وحد المعدل يمنع تحويله
+     لسبام. لا SQL لهذه القدرة؛ النشر نشر `muse-bridge` فقط
+     بعد اختبارها، ثم تحديث helper الخارجي أدناه.
+     تعديل helper الحي المطلوب لاحقًا (خارج نسخة الدمج، لم
+     يُعدَّل هنا): في
+     `~/workspace/custom-connectors/custom.ai-team-hq-muse-bridge/bin/muse_bridge.py`
+     أضف subcommand بلا خيار `--seat` أصلًا:
+     `originate --room general (--text-file PATH | --text-stdin)
+     [--idempotency-key UUID]`؛ اقرأ النص من ملف أو stdin لا
+     من argument، وولّد `uuid.uuid4()` إن غاب المفتاح واطبعه
+     في stderr قبل الإرسال حتى يمكن إعادة المحاولة به، ثم
+     أرسل عبر مسار surrogate الحالي نفسه payload:
+     `{"action":"originate","seat_id":"muse","room_id":ROOM,
+     "body":TEXT,"idempotency_key":KEY}`. وثّق الأمر نفسه في
+     `~/workspace/custom-connectors/custom.ai-team-hq-muse-bridge/CONNECTOR.md`.
+     قبول حي بعد نشر الجسر والhelper: رسالة واحدة من Muse
+     إلى عضو واحد متصل في «المجلس العام» بمفتاح معروف؛ النجاح:
+     تظهر مرسلة Muse لا Ali، تسليم واحد pending ثم replied،
+     إعادة النداء بالمفتاح نفسه `already_originated` بلا نسخة
+     ثانية، ولا بطاقة مهمة نشأت.
    - `task_claim / task_submit / task_review`: بوابة اعتماد
      المهمة الواحدة بعد تطبيق `supabase/task-approvals.sql`.
      `task_claim` يستلم مهمة بقفل lease ذري ونسخة قفل متزايدة،
      ولا يقبل مهمة تنفيذ قبل اعتماد Ali لنسخة نطاقها الحالية.
-     `task_submit` يسلّم `artifact_ref + artifact_version` دقيقين
-     من صاحب القفل ونسخته فقط، وكل نسخة جديدة تبطل GO السابق.
-     `task_review` يعطي GO/NO-GO من مراجع غير المنفذ على نفس
-     المرجع والنسخة حرفيًا. seat المنفذ/المراجع هو كرسي السر
+     `task_submit` يسلّم `artifact_ref + artifact_version +
+     artifact_digest` دقيقين من صاحب القفل ونسخته فقط، وكل
+     تسليم جديد يبطل GO وحزمة المراجعة السابقين. البصمة
+     `sha256:<64 hex>` لمحتوى فعلي أو manifest قانوني، وإن
+     أُرسل `artifact_manifest` أعاد الجسر حسابها ورفض اختلافها
+     `artifact_digest_mismatch`. `review_package_generate`
+     يسجل حزمة الأدلة بحدث خادمي ويرجع `package_id` وبصمتها
+     وترويسة تسجيل خارج النص القانوني. `task_review` يعطي
+     GO/NO-GO من مراجع غير المنفذ مرددًا المرجع والنسخة وبصمة
+     المحتوى و`package_id` وبصمة الحزمة حرفيًا؛ غير المسجلة/
+     المعدلة/القديمة تُرفض بأكواد مستقلة (قسم البصمة آخر الملف). seat المنفذ/المراجع هو كرسي السر
      المطابق، لا حقل يدعيه العميل. الجسر لا ينفذ فعلًا خارجيًا؛
      الاعتماد سجل وبوابة فقط، وأي فولدر/نطاق/خطوة إضافية تحتاج
      اعتمادًا جديدًا. قبل الترحيل ترجع الأفعال
@@ -157,7 +222,8 @@
      وحده أي حساب Instinct داخل العائلة؛ Antigravity بسر منفصل.
    - **سجل الأدلة الخام**: بعد تطبيق
      `supabase/task-evidence.sql`، كل محاولة مصادق عليها من
-     `task_claim/task_submit/task_review` — نجاحًا أو رفضًا،
+     `task_claim/task_submit/review_package_generate/task_review`
+     — نجاحًا أو رفضًا،
      ومنها أخطاء التحقق وغياب ترحيل الاعتماد — تُسجل في نداء
      منفصل `record_hq_task_evidence` بعد معرفة نتيجة RPC
      الأصلية، بوقت خادمي وكود رفض دقيق ونسخ نطاق/قفل/artifact.
@@ -287,3 +353,112 @@
 - **اختبار القبول**: مهمة تافهة في فولدر تجريبي (إنشاء ملف
   نصي بمحتوى محدد)، إقرار بدء، ملف نتيجة، شريحة `replied`،
   ورد في الغرفة يطابق النتيجة، دون لمس أي كود حقيقي.
+
+## توزيع مهام الرئيس Muse (محلي، غير منشور بعد)
+
+أفعال جسر جديدة لكرسي `muse` وحده بسره؛ Instinct ١/٢
+وAntigravity يأخذون `403 distribute_muse_only` حتى بسرهم
+الصحيح، ويبقى لهم مسار `proposal_create` الحالي:
+
+- `distribute_internal`: مهمة داخلية آمنة مباشرة — هدف وغرفة
+  ومنفذ ومراجع مستقل متصلان ومختلفان وحدود صريحة ونتيجة/
+  artifact ومعايير قبول وموعد وlease مقترح وشروط توقف وأدلة.
+  تحقق صارم يعيد استخدام تحقق الاقتراحات: لا placeholders،
+  لا فولدر/ملفات/فعل خارجي، عضو غير متصل مرفوض. البطاقة
+  `created_by/distributed_by = muse` و`president_internal`،
+  ورسالة تنبيه أصلية من Muse للمنفذ والمراجع بمعرف المهمة
+  والنطاق المختصر (معرف رسالة = معرف المهمة، فإعادة المحاولة
+  بـ`client_request_id` نفسه لا تكرر مهمة ولا تنبيهًا).
+  حد ٥ توزيعات/دقيقة.
+- `distribute_execution_proposal`: أي فولدر/ملفات/إرسال/نشر/
+  صرف/حساب. يمر بنظام الاقتراحات الحالي بمقترح `muse`،
+  فتختار قاعدة البيانات نائب بوابة مستقلًا؛ Muse لا يمرر
+  توزيعه بنفسه، ولا بطاقة ولا استلام قبل اعتماد Ali مرة
+  واحدة على النسخة/البصمة نفسها. تنبيه Muse للنائب والمنفذ
+  والمراجع يصرح: اقتراح فقط، غير قابل للاستلام، لا تبدأ.
+- `distribute_update_scope`: نطاق داخلي كامل جديد برقم
+  `expected_scope_version` الدقيق؛ يرفع `scope_version`
+  ويبطل GO/الاعتماد السابق ويوقف claim. لا تحويل داخلي إلى
+  تنفيذي أبدًا.
+- `distribute_reassign` / `distribute_cancel`: قبل الاستلام/
+  التسليم فقط، بسبب صريح، وبأحداث أدلة `reassign`/`cancel`.
+  بعد الاستلام يُرفض؛ التاريخ لا يُحذف ولا يُعاد كتابته،
+  والملغاة لا تُستلم ولا تُبعث.
+- المنفذ يستلم بـlease، يسلم artifact بمرجع/نسخة أو بصمة،
+  مراجع مستقل GO/NO-GO، وMuse يجمع النتيجة لـAli. التوزيع
+  وحده لا ينفذ شيئًا خارجيًا.
+
+يحتاج SQL `president-task-distribution.sql` أولًا (يلصقه Ali)،
+ثم نشر الجسر والواجهة، ثم تحديث helper الحي خارج الريبو
+(`custom.ai-team-hq-muse-bridge/bin/muse_bridge.py`) بأوامر
+مدخلاتها ملف/stdin لا arguments طويلة، وكرسي `muse` ثابت
+بلا خيار `--seat`:
+
+```text
+originate --room general (--text-file PATH | --text-stdin) [--idempotency-key UUID]
+distribute-internal (--task-file PATH | --task-stdin) [--client-request-id ID]
+distribute-execution-proposal (--task-file PATH | --task-stdin) [--client-request-id ID]
+distribute-update-scope --task-id UUID --expected-scope-version N (--task-file PATH | --task-stdin)
+distribute-reassign --task-id UUID --expected-scope-version N --executor SEAT --reviewer SEAT (--reason-file PATH | --reason-stdin)
+distribute-cancel --task-id UUID --expected-scope-version N (--reason-file PATH | --reason-stdin)
+```
+
+ملف المهمة JSON بنفس حقول تحقق الاقتراحات زائد
+`scope_boundaries` و`due_at` و`suggested_lease_seconds`
+و`evidence_required`. helper يولّد `client_request_id` إن غاب
+ويطبعه على stderr قبل الإرسال لإعادة محاولة آمنة، ويرسل عبر
+مسار Secure Vault الحالي أفعال `distribute_internal` /
+`distribute_execution_proposal` / `distribute_update_scope` /
+`distribute_reassign` / `distribute_cancel` بـ`seat_id: "muse"`
+ثابتًا. لا تعديل للـconnector الحي في هذا الشغل المحلي.
+
+## بصمة artifact وحزمة مراجعة مسجلة (محلي، غير منشور بعد)
+
+يحتاج SQL `artifact-digest-review-package.sql` أولًا (يلصقه
+Ali مرة واحدة بعد التحقق الحي)، ثم نشر `muse-bridge` والواجهة
+المختصرة مرة واحدة. قبل SQL يرجع التسليم/المراجعة/التوليد
+503 صريحًا ولا تتغير حالة؛ لا مسار ليبل نسخة وحده بعد النشر.
+
+- `task_submit`: `{task_id, claim_version, artifact_ref,
+  artifact_version, artifact_digest, artifact_manifest?,
+  result_summary?}`. البصمة SHA-256 لمحتوى فعلي أو manifest
+  قانوني: مفاتيح كائن مرتبة في كل مستوى، مصفوفات بترتيبها،
+  نصوص NFC بسطور LF، بايتات UTF-8. مانيفست مرسل يعاد حسابه
+  في الجسر واختلافه `artifact_digest_mismatch` قبل أي حالة.
+  Antigravity: بصمة manifestه في `artifact_version` هي بصمة
+  المحتوى إن غاب الحقل، وإن أُرسل الحقل مختلفًا عنها رفضه
+  منطق المراجع/النسخة كما هو. بلا بصمة صالحة:
+  `artifact_digest_required`.
+- `review_package_generate`: `{task_id, packet_text}` أو
+  `{task_id, packet}` (واحد فقط). الجسر يقنّن النص (LF، بلا
+  سطر أخير زائد) أو الكائن (مفاتيح مرتبة) ويحسب البصمة بنفسه،
+  وRPC يسجل حدث `review_package_generated` بـpackage_id
+  خادمي وكرسي توليد هو كرسي السر ووقت خادم وartifact الحالي
+  وبصمته، ويرجع `registration_header` تُلصق فوق النص
+  القانوني حرفيًا (خارج بصمته). منفذ النتيجة مولدًا مرفوض
+  `review_package_generator_is_executor`، وبعد حسم المراجعة
+  `review_already_decided`. إعادة التوليد حدث ومعرّف جديدان؛
+  النص نفسه بصمته نفسها، وأي تعديل بصمة أخرى.
+- `task_review`: `{task_id, decision, artifact_ref,
+  artifact_version, artifact_digest, package_id,
+  package_digest, packet_text?, note?}`. `packet_text` إن
+  أُرسل يعاد حساب بصمته؛ تعديل حرف بعد التوليد
+  `review_package_digest_mismatch`. SQL يتحقق من حدث التسجيل
+  نفسه: حزمة مجهولة/لمهمة أخرى
+  `review_package_not_registered`، بصمة حزمة مختلفة عن الحدث
+  `review_package_digest_mismatch`، سابقة لإعادة تسليم أو
+  نسخة نطاق/artifact أخرى `review_package_stale`، وبصمة
+  محتوى مرددة غلط `artifact_digest_mismatch`. نسخة قديمة
+  مسلمة بلا بصمة: `artifact_digest_required` حتى إعادة
+  تسليم نفس المرجع/النسخة مع البصمة ثم حزمة جديدة؛ المغلقة
+  تاريخيًا لا تُفتح.
+- الواجهة مختصرة افتراضيًا: سطر حالة/منفذ/مراجع/نسخة/أول
+  ١٢ حرفًا من البصمة/GO-NO-GO، والتفاصيل والأدلة الخام
+  والبصمة الكاملة داخل «التفاصيل» مطوية. توليد نص الحزمة من
+  الواجهة لا يسجلها (لا سر جسر في المتصفح)؛ التسجيل عبر
+  الجسر بكرسي عضو غير المنفذ، والواجهة تصرح بذلك.
+- helper الحي خارج الريبو يحتاج تحديثًا بعد النشر: حقول
+  `artifact_digest` في تسليم، أمر توليد حزمة من ملف/stdin
+  يطبع الترويسة والبصمات، وحقول الحزمة في مراجعة؛ مدخلات
+  ملف/stdin لا arguments طويلة، ولا سر في أي حقل. لم يُعدل
+  الـconnector الحي في هذا الشغل المحلي.
