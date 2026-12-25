@@ -1688,26 +1688,68 @@ main{padding-top:8px;padding-bottom:8px}
 .chat-attach-status{margin:0;line-height:1.65;overflow-wrap:anywhere}
 .chat-attach-status.is-error{color:#fecaca}
 .chat-attach-status.is-success{color:#b7f0c2}
-.message-attachments{display:grid;gap:8px;margin:7px 0 2px;min-width:0}
+/* مرفقات الرسالة مضغوطة داخل الفقاعة: منطقة واحدة محدودة،
+   وبطاقة ملف أفقية، وفيديو/صورة بلا تمدد أو قص. */
+.msg:has(.message-attachments){
+  max-width:min(76%,560px);padding-inline:12px;
+}
+.message-attachments{
+  display:grid;gap:6px;margin:6px 0 2px;min-width:0;
+  width:min(100%,420px);max-width:100%;
+}
 .message-attachment{
-  border:1px solid var(--line);border-radius:12px;padding:8px;min-width:0;
-  background:rgba(255,255,255,.025);display:grid;gap:6px;
+  box-sizing:border-box;margin:0;border:1px solid var(--line);border-radius:10px;
+  padding:6px;min-width:0;max-width:100%;overflow:hidden;
+  background:rgba(15,23,42,.28);display:grid;gap:4px;
+}
+.message-attachment[data-attach-kind="image"],
+.message-attachment[data-attach-kind="video"]{
+  justify-self:start;width:fit-content;max-width:min(100%,356px);
+}
+.message-attachment[data-attach-kind="file"]{
+  grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:8px;
 }
 .message-attachment img.chat-msg-image{
-  max-width:min(100%,420px);max-height:320px;width:auto;height:auto;
-  object-fit:contain;border-radius:10px;background:#111827;cursor:zoom-in;
+  display:block;justify-self:start;align-self:start;
+  max-width:min(100%,340px);max-height:240px;width:auto;height:auto;
+  object-fit:contain;border-radius:8px;background:#111827;cursor:zoom-in;
 }
 .message-attachment video{
-  width:min(100%,520px);max-height:360px;border-radius:10px;background:#000;
+  display:block;justify-self:start;align-self:start;
+  width:min(100%,340px);height:auto;max-width:100%;max-height:240px;
+  object-fit:contain;border-radius:8px;background:#000;
 }
 .message-attachment .attach-open{
-  justify-self:start;min-height:44px;display:inline-flex;align-items:center;
-  padding:8px 12px;border:1px solid var(--line);border-radius:10px;
-  color:#ddd6fe;text-decoration:none;font-weight:700;background:rgba(167,139,250,.1);
+  grid-column:2;grid-row:1;justify-self:end;
+  min-width:44px;min-height:44px;display:inline-flex;align-items:center;
+  justify-content:center;padding:6px 10px;border:1px solid var(--line);
+  border-radius:9px;color:#ede9fe;text-decoration:none;font-weight:700;
+  line-height:1.25;white-space:nowrap;background:rgba(167,139,250,.16);
+}
+.message-attachment .attach-open:focus-visible,
+.message-attachment img.chat-msg-image:focus-visible,
+.attach-receipt summary:focus-visible{
+  outline:2px solid #fcd34d;outline-offset:2px;
 }
 .message-attachment figcaption,.message-attachment .attach-meta{
-  color:var(--muted);font-size:.85rem;line-height:1.6;overflow-wrap:anywhere;
+  grid-column:1/-1;min-width:0;max-width:100%;
+  color:var(--muted);font-size:.8rem;line-height:1.45;overflow-wrap:anywhere;
 }
+.message-attachment[data-attach-kind="file"] figcaption{
+  grid-column:1;grid-row:1;
+}
+.msg-ali .message-attachment figcaption,
+.msg-ali .message-attachment .attach-meta{color:rgba(255,255,255,.84)}
+.message-attachment figcaption b{
+  display:block;max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;unicode-bidi:isolate;
+}
+.message-attachment figcaption code{
+  display:inline-block;max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;
+}
+.message-attachment .attach-state,
+.message-attachment [data-attach-retry]{grid-column:1/-1;min-width:0}
 .message-attachment .attach-state{color:#fde68a}
 .message-attachment .attach-state.is-error{color:#fecaca}
 .chat-image-dialog{
@@ -1728,26 +1770,75 @@ main{padding-top:8px;padding-bottom:8px}
   .btn-attach{padding:8px 10px}
   .chat-attach-card{grid-template-columns:76px minmax(0,1fr) auto}
   .chat-attach-thumb,.chat-attach-fileicon{width:76px;height:60px}
+  /* معاينة صورة الرسالة على الهاتف أصغر، بلا قص؛ التكبير بالضغط. */
+  .message-attachment img.chat-msg-image{
+    max-width:min(100%,260px);max-height:200px;
+  }
+  .msg:has(.message-attachments){max-width:92%;padding-inline:10px}
+  .message-attachments{width:100%}
+  .message-attachment[data-attach-kind="image"],
+  .message-attachment[data-attach-kind="video"]{
+    max-width:min(100%,276px);
+  }
+  .message-attachment video{
+    width:min(100%,260px);max-height:200px;
+  }
+  .message-attachment .attach-open{padding-inline:8px}
 }
 @media (max-width:360px){
   .chat-attach-card{grid-template-columns:64px minmax(0,1fr)}
   .chat-attach-thumb,.chat-attach-fileicon{width:64px;height:54px}
   .chat-attach-remove{grid-column:1/-1;width:100%}
   .composer-input-row{gap:6px}
+  .message-attachment img.chat-msg-image{
+    max-width:min(100%,220px);max-height:180px;
+  }
+  .message-attachment[data-attach-kind="image"],
+  .message-attachment[data-attach-kind="video"]{
+    max-width:min(100%,236px);
+  }
+  .message-attachment video{
+    width:min(100%,220px);max-height:180px;
+  }
+  .message-attachment[data-attach-kind="file"]{column-gap:6px}
+  .message-attachment .attach-open{padding-inline:7px;font-size:.86rem}
 }
 
 /* سطر الاستلام النظامي: مختصر في summary والتفاصيل مطوية. */
 .attach-receipt{
-  margin-top:6px;border:1px dashed var(--line);border-radius:10px;
-  padding:6px 10px;font-size:.85rem;line-height:1.6;
+  box-sizing:border-box;width:min(100%,420px);max-width:100%;
+  margin-top:5px;border:1px dashed var(--line);border-radius:9px;
+  padding:5px 8px;font-size:.8rem;line-height:1.5;overflow:hidden;
+  background:rgba(15,23,42,.2);
 }
-.attach-receipt summary{cursor:pointer;overflow-wrap:anywhere;min-height:24px}
+.attach-receipt summary{
+  cursor:pointer;overflow-wrap:anywhere;min-height:28px;min-width:0;
+}
+.attach-receipt summary b{
+  display:inline-block;max-width:min(46vw,180px);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;
+  unicode-bidi:isolate;
+}
+.attach-receipt summary code{
+  display:inline-block;max-width:min(38vw,132px);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;
+}
 .attach-receipt-tag{
-  display:inline-block;padding:0 8px;border-radius:999px;font-weight:700;
+  display:inline-block;padding:0 7px;border-radius:999px;font-weight:700;
   background:rgba(167,139,250,.18);border:1px solid rgba(196,181,253,.55);
 }
-.attach-receipt ul{margin:6px 0;padding-inline-start:18px}
-.attach-receipt code{font-size:.78rem}
+.attach-receipt ul{margin:5px 0;padding-inline-start:18px;overflow-wrap:anywhere}
+.attach-receipt li{margin:2px 0}
+.attach-receipt code{font-size:.76rem}
+@media (max-width:640px){
+  .attach-receipt{width:100%;padding:5px 7px;font-size:.78rem}
+  .attach-receipt summary b{max-width:38vw}
+  .attach-receipt summary code{max-width:32vw}
+}
+@media (max-width:360px){
+  .attach-receipt summary b{max-width:34vw}
+  .attach-receipt summary code{max-width:28vw}
+}
 
 /* تأكيد غرفة قبل إرسال سكرين ملصوق: أهداف لمس ≥44px، ويعمل
    على 1280/390/320 بلا قص أفقي؛ القائمة تنزلق عموديًا فقط. */
