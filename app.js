@@ -3420,54 +3420,168 @@
 
 
   renderChatSelections();
+  // خط واحد لكل مصادر المرفقات: زر الاختيار ولصق سكرين
+  // Ctrl+V/Cmd+V والسحب والإفلات. نفس فحص البايتات/الأبعاد/
+  // البصمة والمعاينة والحذف والخصوصية، وطابور متسلسل حتى لا
+  // يتجاوز حدثان متزامنان حد 3/25MB أو يكررا نفس البصمة.
+  var chatAttachQueue = Promise.resolve();
+  function addChatFiles(filesInput, sourceLabel) {
+    var files = Array.from(filesInput || []);
+    var source = sourceLabel || "الاختيار";
+    if (!files.length) return Promise.resolve(false);
+    var run = function () {
+      var mod = chatAttachModule();
+      if (!mod) {
+        $("chatAttachTray").hidden = false;
+        setChatAttachStatus("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء وبقيت مسودتك كما هي.", true);
+        return false;
+      }
+      if (chatSelections.length + files.length > mod.MAX_ATTACHMENTS) {
+        $("chatAttachTray").hidden = false;
+        setChatAttachStatus("الحد الأقصى 3 مرفقات إجمالًا في الرسالة؛ لم تُضف مجموعة " +
+          source + " وبقيت مسودتك ومعايناتك كما هي.", true);
+        return false;
+      }
+      var incomingBytes = files.reduce(function (sum, file) {
+        return sum + (Number(file && file.size) || 0);
+      }, 0);
+      var currentBytes = chatSelections.reduce(function (sum, item) {
+        return sum + item.sizeBytes;
+      }, 0);
+      if (currentBytes + incomingBytes > mod.MAX_TOTAL_BYTES) {
+        $("chatAttachTray").hidden = false;
+        setChatAttachStatus("إجمالي المرفقات " +
+          mod.humanSize(currentBytes + incomingBytes) +
+          " فوق حد 25MB لرسالة Gmail؛ لم تُضف مجموعة " + source +
+          " ولا صغّرنا شيئًا صامتًا، وبقيت مسودتك كما هي.", true);
+        return false;
+      }
+      $("chatAttachTray").hidden = false;
+      setChatAttachStatus("بفحص مرفقات " + source +
+        ": بايتات وأنواع وأحجام وأبعاد وبصمات بالأصل بلا تصغير…");
+      return Promise.all(files.map(inspectChatFile)).then(function (items) {
+        var digests = {};
+        chatSelections.forEach(function (item) { digests[item.sha256] = true; });
+        var duplicate = items.some(function (item) {
+          if (digests[item.sha256]) return true;
+          digests[item.sha256] = true;
+          return false;
+        });
+        var total = chatSelections.concat(items).reduce(function (sum, item) {
+          return sum + item.sizeBytes;
+        }, 0);
+        if (duplicate || total > mod.MAX_TOTAL_BYTES) {
+          items.forEach(function (item) { URL.revokeObjectURL(item.previewUrl); });
+          setChatAttachStatus(duplicate
+            ? "في مرفق مكرر بنفس البصمة؛ لم تُضف مجموعة " + source +
+              " وبقيت مسودتك ومعايناتك كما هي."
+            : "إجمالي المرفقات " + mod.humanSize(total) +
+              " فوق حد 25MB لرسالة Gmail؛ لم تُضف مجموعة " + source +
+              " ولا صغّرنا شيئًا صامتًا.", true);
+          return false;
+        }
+        chatSelections = chatSelections.concat(items);
+        renderChatSelections();
+        setChatAttachStatus("اتضاف " + items.length + " مرفق من " + source +
+          " للمعاينة (" + chatSelections.length + "/3 · إجمالي " +
+          mod.humanSize(total) +
+          "). راجع الخصوصية في الصور والفيديو ثم ابعت؛ لم يُرفع شيء بعد.");
+        return true;
+      }).catch(function (err) {
+        setChatAttachStatus(String((err && err.message) || err) +
+          " لم تُضف مجموعة " + source + " وبقيت مسودتك ومعايناتك كما هي.", true);
+        return false;
+      });
+    };
+    chatAttachQueue = chatAttachQueue.then(run, run);
+    return chatAttachQueue;
+  }
   $("chatAttachBtn").addEventListener("click", function () {
     $("chatAttachFiles").click();
   });
   $("chatAttachFiles").addEventListener("change", function (e) {
     var files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!files.length) return;
+    addChatFiles(files, "الاختيار");
+  });
+  // لصق داخل composer الشات وحده: صورة/صور تتحول مرفقات
+  // معاينة ويُمنع اللصق النصي الافتراضي، ونص بلا صورة يمر
+  // كما هو تمامًا. لا مستمع لصق على document أو حقول أخرى،
+  // فالبحث والنماذج وtextarea غير composer لا ترفق شيئًا.
+  $("composerText").addEventListener("paste", function (e) {
     var mod = chatAttachModule();
-    if (!mod) {
-      setChatAttachStatus("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء.", true);
+    if (!mod || !e.clipboardData) return;
+    var pasted = mod.clipboardImageFiles(e.clipboardData, new Date());
+    if (!pasted.imageCount) return;
+    e.preventDefault();
+    if (!pasted.files.length) {
       $("chatAttachTray").hidden = false;
+      setChatAttachStatus("الحافظة فيها صورة لكن المتصفح لم يسلّم ملفها؛ لم يُضف شيء وبقيت مسودتك كما هي. جرّب زر الإرفاق أو اسحب الصورة هنا.", true);
       return;
     }
-    if (chatSelections.length + files.length > mod.MAX_ATTACHMENTS) {
+    addChatFiles(pasted.files, "اللصق");
+  });
+  // سحب وإفلات على منطقة الشات/composer بنفس الخط، مع مؤشر
+  // بصري. خارج المنطقة نمنع فتح الملف في المتصفح قدر الإمكان
+  // من غير خطف إفلات على input ملفات حقيقي (fallback مثلًا).
+  var chatDragDepth = 0;
+  function setChatDragging(active) {
+    var panel = $("chatMain");
+    var overlay = $("chatDropOverlay");
+    if (panel) panel.classList.toggle("is-dragging-files", !!active);
+    if (overlay) overlay.hidden = !active;
+  }
+  function hasDraggedFiles(e) {
+    var mod = chatAttachModule();
+    return !!(mod && e.dataTransfer && mod.isFileDrag(e.dataTransfer));
+  }
+  function isNativeFileInputTarget(e) {
+    return !!(e.target && e.target.matches &&
+      e.target.matches('input[type="file"]'));
+  }
+  $("chatMain").addEventListener("dragenter", function (e) {
+    if (!hasDraggedFiles(e) || isNativeFileInputTarget(e)) return;
+    e.preventDefault();
+    chatDragDepth += 1;
+    setChatDragging(true);
+  });
+  $("chatMain").addEventListener("dragover", function (e) {
+    if (!hasDraggedFiles(e) || isNativeFileInputTarget(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setChatDragging(true);
+  });
+  $("chatMain").addEventListener("dragleave", function (e) {
+    if (!hasDraggedFiles(e) || isNativeFileInputTarget(e)) return;
+    chatDragDepth = Math.max(0, chatDragDepth - 1);
+    if (!chatDragDepth) setChatDragging(false);
+  });
+  $("chatMain").addEventListener("drop", function (e) {
+    if (!hasDraggedFiles(e) || isNativeFileInputTarget(e)) return;
+    e.preventDefault();
+    chatDragDepth = 0;
+    setChatDragging(false);
+    var mod = chatAttachModule();
+    var files = mod ? mod.droppedFiles(e.dataTransfer) : [];
+    if (!files.length) {
       $("chatAttachTray").hidden = false;
-      setChatAttachStatus("الحد الأقصى 3 مرفقات إجمالًا في الرسالة؛ لم تُضف المجموعة.", true);
+      setChatAttachStatus("الإفلات لم يحمل ملفات قابلة للإرفاق؛ لم يُضف شيء وبقيت مسودتك كما هي.", true);
       return;
     }
-    $("chatAttachTray").hidden = false;
-    setChatAttachStatus("بفحص بايتات المرفقات وأنواعها وأحجامها بالأصل بلا تصغير…");
-    Promise.all(files.map(inspectChatFile)).then(function (items) {
-      var digests = {};
-      chatSelections.forEach(function (item) { digests[item.sha256] = true; });
-      var duplicate = items.some(function (item) {
-        if (digests[item.sha256]) return true;
-        digests[item.sha256] = true;
-        return false;
-      });
-      var total = chatSelections.concat(items).reduce(function (sum, item) {
-        return sum + item.sizeBytes;
-      }, 0);
-      if (duplicate || total > mod.MAX_TOTAL_BYTES) {
-        items.forEach(function (item) { URL.revokeObjectURL(item.previewUrl); });
-        setChatAttachStatus(duplicate
-          ? "في مرفق مكرر بنفس البصمة؛ لم تُضف المجموعة."
-          : "إجمالي المرفقات " + mod.humanSize(total) +
-            " فوق حد 25MB لرسالة Gmail؛ لم تُضف المجموعة ولا صغّرنا شيئًا صامتًا.", true);
-        return;
-      }
-      chatSelections = chatSelections.concat(items);
-      renderChatSelections();
-      setChatAttachStatus("اتضاف " + items.length + " مرفق للمعاينة (" +
-        chatSelections.length + "/3 · إجمالي " + mod.humanSize(total) +
-        "). راجع الخصوصية في الصور والفيديو ثم ابعت؛ لم يُرفع شيء بعد.");
-    }).catch(function (err) {
-      setChatAttachStatus(String((err && err.message) || err) +
-        " لم تُضف المجموعة وبقيت مسودتك كما هي.", true);
-    });
+    addChatFiles(files, "السحب والإفلات");
+    $("composerText").focus();
+  });
+  window.addEventListener("dragover", function (e) {
+    if (hasDraggedFiles(e) && !isNativeFileInputTarget(e)) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("drop", function (e) {
+    if (hasDraggedFiles(e) && !isNativeFileInputTarget(e)) {
+      e.preventDefault();
+      chatDragDepth = 0;
+      setChatDragging(false);
+    }
   });
   $("chatAttachList").addEventListener("click", function (e) {
     var btn = e.target.closest("[data-chat-attach-remove]");

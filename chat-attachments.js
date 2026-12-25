@@ -1,5 +1,6 @@
 /* chat-attachments.js — مرفقات شات المقر العامة (Ali 2026-12-25).
- * زر إرفاق واحد: صور PNG/JPG حتى 5MB، فيديو MP4/WebM/MOV
+ * زر إرفاق واحد ولصق سكرين Ctrl+V/Cmd+V وسحب وإفلات:
+ * صور PNG/JPG حتى 5MB، فيديو MP4/WebM/MOV
  * حتى 20MB، وملفات PDF/TXT/MD/CSV/JSON/DOCX/XLSX/PPTX حتى
  * 10MB، بحد 3 مرفقات وإجمالي 25MB للرسالة حتى تصلح مرفق
  * Gmail. الفحص بالامتداد وMIME المعلن وبايتات الملف حيث أمكن؛
@@ -401,6 +402,107 @@
     return errors;
   }
 
+
+  function pad2(n) { return String(n).padStart(2, "0"); }
+  // اسم واضح لسكرين ملصوق بلا اسم أو باسم عام من النظام،
+  // بالتوقيت المحلي: screenshot-20261225-091200.png (-2 للثاني).
+  function pastedScreenshotFilename(dateInput, mimeType, sequence) {
+    var d = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
+    if (isNaN(d.getTime())) d = new Date();
+    var subtype = text(mimeType, 80).toLowerCase().split("/")[1] || "png";
+    subtype = subtype.replace(/[^a-z0-9]/g, "") || "png";
+    var ext = subtype === "jpeg" ? "jpg" : subtype;
+    var stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) +
+      "-" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+    var seq = Number(sequence) || 1;
+    return "screenshot-" + stamp + (seq > 1 ? "-" + seq : "") + "." + ext;
+  }
+  function isGenericClipboardName(name) {
+    return !text(name, 300) ||
+      /^(image|blob|screenshot|clipboard)(\.[a-z0-9]+)?$/i.test(text(name, 300));
+  }
+  function renameClipboardFile(file, filename, now) {
+    var type = text(file && file.type, 120).toLowerCase();
+    var lastModified = now instanceof Date ? now.getTime() : Number(now) || Date.now();
+    if (typeof File !== "undefined" && typeof Blob !== "undefined" &&
+        file instanceof Blob) {
+      return new File([file], filename, { type: type, lastModified: lastModified });
+    }
+    // بيئات اختبار بلا File: نسخة سطحية بنفس arrayBuffer/الحجم.
+    var copy = {};
+    Object.keys(file || {}).forEach(function (key) { copy[key] = file[key]; });
+    copy.name = filename;
+    copy.type = type;
+    copy.lastModified = lastModified;
+    if (file && typeof file.arrayBuffer === "function") {
+      copy.arrayBuffer = file.arrayBuffer.bind(file);
+    }
+    return copy;
+  }
+  // صور الحافظة فقط من حدث لصق واحد، بلا تكرار التمثيل نفسه:
+  // items أولًا وfiles احتياط فقط، فلا تُحسب الصورة مرتين لأن
+  // المتصفح عرضها في القائمتين. نص بلا صورة يرجع imageCount=0
+  // حتى يمر اللصق النصي الافتراضي كما هو تمامًا.
+  function clipboardImageFiles(clipboardData, nowInput) {
+    var now = nowInput instanceof Date ? nowInput : new Date(nowInput || Date.now());
+    var items = Array.from((clipboardData && clipboardData.items) || []);
+    var imageItems = items.filter(function (item) {
+      return item && item.kind === "file" &&
+        /^image\//i.test(text(item.type, 120));
+    });
+    var raw = [];
+    var imageCount = 0;
+    if (imageItems.length) {
+      imageCount = imageItems.length;
+      raw = imageItems.map(function (item) {
+        return typeof item.getAsFile === "function" ? item.getAsFile() : null;
+      }).filter(Boolean);
+    } else {
+      raw = Array.from((clipboardData && clipboardData.files) || [])
+        .filter(function (file) {
+          return file && /^image\//i.test(text(file.type, 120));
+        });
+      imageCount = raw.length;
+    }
+    var seenObjects = [];
+    var seenSignatures = {};
+    var generated = 0;
+    var files = [];
+    raw.forEach(function (file) {
+      if (seenObjects.indexOf(file) !== -1) return;
+      seenObjects.push(file);
+      var signature = [text(file.name, 300).toLowerCase(), Number(file.size) || 0,
+        text(file.type, 120).toLowerCase(), Number(file.lastModified) || 0].join("|");
+      if (seenSignatures[signature]) return;
+      seenSignatures[signature] = true;
+      if (isGenericClipboardName(file.name)) {
+        generated += 1;
+        files.push(renameClipboardFile(file,
+          pastedScreenshotFilename(now, file.type, generated), now));
+      } else {
+        files.push(file);
+      }
+    });
+    return { files: files, imageCount: imageCount };
+  }
+  function droppedFiles(dataTransfer) {
+    var seenObjects = [];
+    var seenSignatures = {};
+    return Array.from((dataTransfer && dataTransfer.files) || []).filter(function (file) {
+      if (!file || seenObjects.indexOf(file) !== -1) return false;
+      seenObjects.push(file);
+      var signature = [text(file.name, 300).toLowerCase(), Number(file.size) || 0,
+        text(file.type, 120).toLowerCase(), Number(file.lastModified) || 0].join("|");
+      if (seenSignatures[signature]) return false;
+      seenSignatures[signature] = true;
+      return true;
+    });
+  }
+  function isFileDrag(dataTransfer) {
+    return Array.from((dataTransfer && dataTransfer.types) || [])
+      .some(function (type) { return String(type) === "Files"; });
+  }
+
   function shortDigest(sha256) {
     var hex = String(sha256 || "").replace(/^sha256:/, "");
     return hex ? "sha256:" + hex.slice(0, 12) + "…" : "";
@@ -422,6 +524,10 @@
     validateAttachmentSelection: validateAttachmentSelection,
     buildChatManifest: buildChatManifest,
     attachmentManifestErrors: attachmentManifestErrors,
+    pastedScreenshotFilename: pastedScreenshotFilename,
+    clipboardImageFiles: clipboardImageFiles,
+    droppedFiles: droppedFiles,
+    isFileDrag: isFileDrag,
     shortDigest: shortDigest,
     humanSize: humanSize
   };

@@ -1480,6 +1480,35 @@ main{padding-top:8px;padding-bottom:8px}
 }
 .btn-attach:hover,.btn-attach:focus-visible{background:rgba(167,139,250,.22)}
 .btn-attach:disabled{opacity:.55;cursor:wait}
+.chat-attach-side{
+  flex:none;width:132px;display:flex;flex-direction:column;gap:4px;
+  align-self:flex-end;min-width:0;
+}
+.chat-attach-side .btn-attach{width:100%}
+.chat-attach-hint{
+  color:var(--muted);font-size:.72rem;line-height:1.45;text-align:center;
+  overflow-wrap:anywhere;
+}
+.composer{position:relative}
+.chat-drop-overlay{
+  position:absolute;inset:6px;z-index:70;display:grid;place-content:center;
+  gap:4px;text-align:center;padding:16px;border:2px dashed #a78bfa;
+  border-radius:16px;background:rgba(76,29,149,.88);color:#fff;
+  font-weight:800;line-height:1.6;pointer-events:none;
+}
+.chat-drop-overlay[hidden]{display:none}
+.chat-drop-overlay small{font-weight:600;color:#e9d5ff}
+.chat-panel.is-dragging-files .composer{
+  outline:2px dashed rgba(167,139,250,.85);outline-offset:-4px;
+}
+@media (max-width:640px){
+  .chat-attach-side{width:104px}
+  .chat-attach-hint{font-size:.68rem}
+}
+@media (max-width:360px){
+  .chat-attach-side{width:92px}
+  .chat-attach-hint{font-size:.64rem;line-height:1.4}
+}
 .chat-attach-tray{
   margin-top:8px;border:1px solid var(--line);border-radius:12px;
   background:rgba(167,139,250,.06);padding:9px 10px;display:grid;gap:8px;min-width:0;
