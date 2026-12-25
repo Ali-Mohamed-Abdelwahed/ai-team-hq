@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v18";
+var SHELL_CACHE = "hq-shell-v19";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -81,7 +81,7 @@ self.addEventListener("install", function (event) {
     caches.open(SHELL_CACHE).then(function (cache) {
       // طلبات reload صريحة: تثبيت النسخة الجديدة يمر على fetch handler
       // النسخة القديمة المسيطرة، ولو ردّت stale-while-revalidate من
-      // كاشها امتلأ كاش v18 بأصول v17/أقدم واختلطت النسخ (index جديد
+      // كاشها امتلأ كاش النسخة الجديدة بأصول أقدم واختلطت النسخ (index جديد
       // مع app/store قدام) وعلّقت الواجهة فاضية. reload يعني شبكة
       // أولًا عند القديم والجديد معًا، فالكاش الجديد نقي من الشبكة.
       return Promise.all(SHELL_ASSETS.map(function (asset) {

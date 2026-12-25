@@ -238,14 +238,43 @@
       unimported_go: "غير مستورد"
     }[state] || "غير مؤكد";
   }
+  // display_title اسم عائلة، لا مصدر نسخة. قد يكون مستوردًا من
+  // عنوان بطاقة قديمة ويحمل v1/v2 في أوله أو وسطه بينما صف النسخة
+  // المطبقة v5/v3. ننظفه محليًا هنا أيضًا (لا اعتماد على ترتيب
+  // تحميل العارض) وتبقى artifact_version وحدها سلطة النسخة.
+  function cleanFamilyTitle(value) {
+    var mod = viewer();
+    if (mod && mod.stripVersionTokens) return mod.stripVersionTokens(value);
+    return text(value)
+      .replace(/(^|[\s([{:،؛—–-])(?:النسخة|نسخة|الإصدار|إصدار|version)\s+v\d+(?=$|[\s)\]}:،؛.!?—–-])/gi, "$1")
+      .replace(/(^|[\s([{:،؛—–-])v\d+(?=$|[\s)\]}:،؛.!?—–-])/gi, "$1")
+      .replace(/\s+([،؛:.-])/g, "$1")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s،؛:.-]+|[\s،؛:.-]+$/g, "")
+      .trim();
+  }
+  function registryDisplayName(version, family, task) {
+    var actualVersion = text(version && version.artifact_version);
+    var mod = viewer();
+    var name = mod && mod.shortDisplayName
+      ? mod.shortDisplayName(task)
+      : cleanFamilyTitle(family && family.display_title) ||
+        text(version && version.artifact_ref) || "ملف من سجل الغرفة";
+    if (!actualVersion) return name;
+    // فرض أخير: الاسم ينتهي بنسخة صف السجل نفسها، بلا رمز نسخة
+    // آخر قبلها حتى لو جاء من عنوان عائلة قديم أو عارض قديم.
+    var base = cleanFamilyTitle(name.replace(/…\s*$/, ""));
+    return (base || "ملف من سجل الغرفة") + " " + actualVersion;
+  }
   function pseudoTask(version, family, review) {
+    var familyTitle = cleanFamilyTitle(family && family.display_title);
     return {
       id: version.task_id || ("registry:" + version.id),
       registryVersionId: version.id,
       registryFamilyId: version.family_id,
       roomId: version.project_id,
-      title: family && family.display_title || version.artifact_ref,
-      artifactTitle: family && family.display_title || "",
+      title: familyTitle || version.artifact_ref,
+      artifactTitle: familyTitle,
       artifactRef: version.artifact_ref,
       artifactVersion: version.artifact_version,
       artifactDigest: version.artifact_digest,
@@ -277,7 +306,6 @@
       var state = registryState(version, family, review, applied);
       var available = versionOpenable(version);
       var task = pseudoTask(version, family, review);
-      var mod = viewer();
       var activityAt = version.submitted_at || version.created_at || "";
       return {
         source: "registry",
@@ -291,9 +319,22 @@
         dedupeKey: [roomId, text(version.artifact_ref),
           text(version.artifact_version),
           digest(version.artifact_digest)].join("\n"),
-        name: mod && mod.shortDisplayName
-          ? mod.shortDisplayName(task)
-          : text(family.display_title || version.artifact_ref),
+        // نفس النسخة والبصمة على بطاقة بـref alias هي الأصل نفسه؛
+        // السجل ينتصر ولا تظهر مرتين. اختلاف النسخة أو البصمة
+        // يبقي البطاقة القديمة في «كل الملفات».
+        dedupeKeys: [
+          [roomId, text(version.artifact_ref),
+            text(version.artifact_version),
+            digest(version.artifact_digest)].join("\n"),
+          digest(version.artifact_digest)
+            ? [roomId, "alias", text(version.artifact_version),
+              digest(version.artifact_digest)].join("\n") : "",
+          version.task_id && digest(version.artifact_digest)
+            ? [roomId, "task", text(version.task_id),
+              text(version.artifact_version),
+              digest(version.artifact_digest)].join("\n") : ""
+        ].filter(Boolean),
+        name: registryDisplayName(version, family, task),
         versionLabel: text(version.artifact_version),
         version: text(version.artifact_version),
         available: available,
@@ -335,17 +376,51 @@
     });
     return entries;
   }
-  function taskEntries(tasks, messages, roomId, registryKeys) {
+  function artifactRefBase(ref) {
+    return text(ref).replace(/[-_:\/]v\d+$/i, "").toLowerCase();
+  }
+  function versionNumber(version) {
+    var match = /^v(\d+)$/i.exec(text(version));
+    return match ? Number(match[1]) : null;
+  }
+  function taskEntries(tasks, messages, roomId, regEntries) {
     var mod = viewer();
     if (!mod || !mod.classifyRoomArtifactFiles) return [];
+    var registryKeys = {};
+    (regEntries || []).forEach(function (entry) {
+      (entry.dedupeKeys || [entry.dedupeKey]).forEach(function (key) {
+        if (key) registryKeys[key] = true;
+      });
+    });
+    var appliedEntries = (regEntries || []).filter(function (entry) {
+      return entry.applied;
+    });
+    function appliedForTask(task) {
+      return appliedEntries.filter(function (entry) {
+        var row = entry.versionRow || {};
+        return (row.task_id && text(row.task_id) === text(task.id)) ||
+          (artifactRefBase(row.artifact_ref) &&
+            artifactRefBase(row.artifact_ref) ===
+              artifactRefBase(task.artifactRef));
+      })[0] || null;
+    }
     var classified = mod.classifyRoomArtifactFiles(tasks, messages, roomId);
     return classified.all.filter(function (entry) {
       var task = entry.task || {};
-      var key = [roomId, text(task.artifactRef),
-        text(task.artifactVersion), digest(task.artifactDigest)].join("\n");
-      return !registryKeys[key];
+      var keys = [
+        [roomId, text(task.artifactRef), text(task.artifactVersion),
+          digest(task.artifactDigest)].join("\n"),
+        digest(task.artifactDigest)
+          ? [roomId, "alias", text(task.artifactVersion),
+            digest(task.artifactDigest)].join("\n") : "",
+        digest(task.artifactDigest)
+          ? [roomId, "task", text(task.id), text(task.artifactVersion),
+            digest(task.artifactDigest)].join("\n") : ""
+      ];
+      return !keys.some(function (key) { return key && registryKeys[key]; });
     }).map(function (entry) {
       var next = Object.assign({}, entry);
+      var task = next.task || {};
       next.source = "task";
       next.versionId = "";
       next.familyId = "";
@@ -362,15 +437,40 @@
         next.statusLabel = stateText(next.state, next.available);
         next.badgeLabel = badgeText(next.state, next.available);
       }
+      // بطاقة أقدم لنفس مهمة/عائلة نسخة سجل مطبقة تبقى ظاهرة في
+      // «كل الملفات» لكن كمستبدلة، لا كمنافس للمعتمد. NO-GO
+      // والملغية تحتفظان بحكمهما، والأحدث غير المستورد لا يُخفى
+      // تحت مطبق أقدم بل ينبه عليه.
+      var appliedMatch = appliedForTask(task);
+      if (appliedMatch && next.state !== "cancelled" &&
+          next.state !== "no_go") {
+        var taskVersion = versionNumber(task.artifactVersion);
+        var appliedVersion = versionNumber(appliedMatch.version);
+        var taskIsNewer = taskVersion != null && appliedVersion != null
+          ? taskVersion > appliedVersion
+          : (next.activityTimestamp || 0) >
+            (appliedMatch.activityTimestamp || 0);
+        if (taskIsNewer) {
+          if (!appliedMatch.newerWarning) {
+            appliedMatch.newerWarning =
+              "فيه نسخة أحدث على بطاقة مهمة غير مستوردة للسجل";
+          }
+        } else {
+          next.state = "superseded";
+          next.applied = false;
+          next.eligibleFinal = false;
+          next.statusLabel = stateText(next.state, next.available);
+          next.badgeLabel = badgeText(next.state, next.available);
+          next.newerWarning = "";
+        }
+      }
       return next;
     });
   }
   function classifyMergedRoomFiles(tasks, messages, roomId, registry) {
     var regEntries = registryEntries(registry, roomId);
-    var keys = {};
-    regEntries.forEach(function (entry) { keys[entry.dedupeKey] = true; });
     var all = regEntries.concat(
-      taskEntries(tasks, messages, roomId, keys));
+      taskEntries(tasks, messages, roomId, regEntries));
     all.sort(function (a, b) {
       var at = a.activityTimestamp == null ? -1 : a.activityTimestamp;
       var bt = b.activityTimestamp == null ? -1 : b.activityTimestamp;
@@ -404,6 +504,8 @@
     versionComplete: versionComplete,
     versionOpenable: versionOpenable,
     appliedEligible: appliedEligible,
+    cleanFamilyTitle: cleanFamilyTitle,
+    registryDisplayName: registryDisplayName,
     registryEntries: registryEntries,
     classifyMergedRoomFiles: classifyMergedRoomFiles
   };

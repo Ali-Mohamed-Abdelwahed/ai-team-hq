@@ -113,6 +113,21 @@
     if (!version) return "";
     return /^v\d+$/i.test(version) ? version.toLowerCase() : version;
   }
+  // عنوان العائلة/المهمة قد يحمل رمز نسخة قديمة في أوله أو وسطه
+  // (مثل display_title مستورد من بطاقة v2 بينما نسخة السجل v3).
+  // عند وجود نسخة موثوقة من artifact_version/marker نزيل كل رموز
+  // النسخ من العنوان قبل إضافة النسخة الحقيقية، فلا تظهر نسختان
+  // ولا تُستنتج النسخة من العنوان أبدًا.
+  function stripVersionTokens(value) {
+    return text(value)
+      .replace(/(^|[\s([{:،؛—–-])(?:النسخة|نسخة|الإصدار|إصدار|version)\s+v\d+(?=$|[\s)\]}:،؛.!?—–-])/gi, "$1")
+      .replace(/(^|[\s([{:،؛—–-])v\d+(?=$|[\s)\]}:،؛.!?—–-])/gi, "$1")
+      .replace(/\s+([،؛:.-])/g, "$1")
+      .replace(/([([{:])\s+/g, "$1")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s،؛:.-]+|[\s،؛:.-]+$/g, "")
+      .trim();
+  }
   function truncateName(value, limit) {
     var clean = text(value).replace(/\s+/g, " ");
     if (clean.length <= limit) return clean;
@@ -163,10 +178,12 @@
     var explicit = text(task && (task.artifactTitle || task.artifact_title));
     var fromSlug = slugDisplayName(marker && marker.ref || task && task.artifactRef);
     var title = explicit || fromSlug || text(task && task.title) || "ملف نتيجة المهمة";
-    title = title
-      .replace(/^(تدقيق|تنفيذ|إعداد|كتابة|عمل)\s+/, "")
-      .replace(/\s+v\d+$/i, "")
-      .trim();
+    title = title.replace(/^(تدقيق|تنفيذ|إعداد|كتابة|عمل)\s+/, "").trim();
+    // النسخة المعروضة من artifact_version/marker فقط. إن غابت لا
+    // نمسح رمزًا قد يكون معلومة العنوان الوحيدة؛ وإن حضرت نمسح
+    // كل رموز العنوان حتى لا تنافس النسخة الحقيقية.
+    if (version) title = stripVersionTokens(title);
+    if (!title) title = fromSlug || "ملف نتيجة المهمة";
     var base = truncateName(title, 42);
     return version ? base + " " + version : base;
   }
@@ -175,8 +192,11 @@
     var title = text(task && (task.artifactTitle || task.title)) ||
       slugDisplayName(marker && marker.ref || task && task.artifactRef) ||
       "ملف نتيجة المهمة";
-    return version && !new RegExp("\\b" + version + "\\b", "i").test(title)
-      ? title + " " + version : title;
+    if (!version) return title;
+    title = stripVersionTokens(title) ||
+      slugDisplayName(marker && marker.ref || task && task.artifactRef) ||
+      "ملف نتيجة المهمة";
+    return title + " " + version;
   }
   function safeFilename(task) {
     var base = [task && task.artifactRef, task && task.artifactVersion]
@@ -427,6 +447,7 @@
     stripMarker: stripMarker,
     findArtifactMessage: findArtifactMessage,
     resolveArtifact: resolveArtifact,
+    stripVersionTokens: stripVersionTokens,
     shortDisplayName: shortDisplayName,
     fullDisplayTitle: fullDisplayTitle,
     safeFilename: safeFilename,
