@@ -529,6 +529,12 @@
       });
     },
     deleteVisualEvidence: function () { return Promise.resolve(true); },
+    // الوضع المحلي لا bucket خاص فيه: لا رابط موقع ولا ادعاء عرض
+    // من تخزين؛ الواجهة تعلن ذلك بدل صورة مكسورة صامتة.
+    getAttachmentSignedUrl: function () {
+      return Promise.reject(new Error(
+        "attachment_signed_url_local_only: الوضع المحلي التجريبي لا يملك bucket خاصًا؛ المرفق مسجل كmanifest فقط هنا."));
+    },
     getTaskApprovalAvailability: function () { return Promise.resolve(true); },
     getTaskEvidenceAvailability: function () { return Promise.resolve(true); },
     listTaskEvidence: function () {
@@ -1153,7 +1159,11 @@
         id: r.id, roomId: r.project_id, senderType: r.sender_type,
         senderId: r.sender_seat_id || r.sender_type, senderName: r.sender_name,
         body: r.body, recipients: r.recipients || [], mentions: r.mentions || [],
-        routingStatus: r.routing_status || "", createdAt: r.created_at
+        routingStatus: r.routing_status || "", createdAt: r.created_at,
+        hasAttachments: !!r.has_attachments,
+        attachments: r.attachments || null,
+        visualRequired: !!r.visual_required,
+        visualEvidence: r.visual_evidence || null
       };
     }
     function deliveryFromRow(r) {
@@ -1520,13 +1530,32 @@
         });
       },
       createMessage: function (msg) {
-        return one(client.from("messages").insert({
+        var row = {
           project_id: msg.roomId, sender_type: msg.senderType,
           sender_seat_id: msg.senderType === "agent" ? msg.senderId : null,
           sender_name: msg.senderName, body: msg.body,
           recipients: msg.recipients || [], mentions: msg.mentions || [],
           routing_status: msg.routingStatus || ""
-        }).select()).then(messageFromRow);
+        };
+        // أعمدة المرفقات تُرسل فقط مع رسالة مرفقات فعلًا، فالرسالة
+        // النصية وحدها لا تنكسر قبل لصق message-attachments.sql؛
+        // ورسالة المرفقات قبل الترحيل تفشل صراحة فلا تُرسل ناقصة
+        // والواجهة تحذف ما رُفع وتبقي المسودة والمعاينات.
+        if (msg.hasAttachments) {
+          row.has_attachments = true;
+          row.attachments = msg.attachments || null;
+        }
+        return one(client.from("messages").insert(row).select())
+          .then(messageFromRow)
+          .catch(function (err) {
+            var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+            if (msg.hasAttachments &&
+                /has_attachments|attachments|42703|PGRST204|schema cache/i.test(raw)) {
+              throw new Error("message_attachments_migration_required: " +
+                "أعمدة مرفقات الشات غير جاهزة بعد؛ الصق supabase/message-attachments.sql مرة واحدة باعتماد Ali. لم تُرسل الرسالة وبقيت مسودتك ومرفقاتك.");
+            }
+            throw err;
+          });
       },
       // رفع يدوي fallback فقط: الملف الأصلي كما هو إلى bucket
       // خاص hq-visual-evidence بجلسة Ali المالكة. لا رابط عام،
@@ -1539,19 +1568,34 @@
         }
         var digest = String((meta && meta.sha256) || "")
           .replace(/^sha256:/, "").toLowerCase();
-        var ext = file && file.type === "image/png" ? "png" : "jpg";
+        var metaMime = String((meta && (meta.mime_type || meta.mimeType)) || file.type || "");
+        var extByMime = {
+          "image/png": "png", "image/jpeg": "jpg", "video/mp4": "mp4",
+          "video/webm": "webm", "video/quicktime": "mov",
+          "application/pdf": "pdf", "text/plain": "txt",
+          "text/markdown": "md", "text/csv": "csv",
+          "application/json": "json",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx"
+        };
+        var ext = extByMime[metaMime];
+        if (!ext || !/^[0-9a-f]{64}$/.test(digest)) {
+          return Promise.reject(new Error(
+            "attachment_type_rejected: نوع أو بصمة المرفق خارج قائمة الشات؛ لم يُرفع شيء."));
+        }
         var folder = (window.crypto && window.crypto.randomUUID)
           ? window.crypto.randomUUID() : uid("visual");
         var path = "messages/" + folder + "/" + digest + "." + ext;
         return client.storage.from("hq-visual-evidence").upload(path, file, {
-          contentType: file.type,
+          contentType: metaMime,
           cacheControl: "0",
           upsert: false
         }).then(function (res) {
           if (res.error) {
             var raw = String(res.error.message || res.error || "");
             throw new Error(/bucket|not found|does not exist/i.test(raw)
-              ? "visual_evidence_migration_required: bucket الخاص hq-visual-evidence غير جاهز بعد؛ طبّق supabase/visual-evidence.sql باعتماد Ali أولًا. لم تُرسل الرسالة."
+              ? "visual_evidence_migration_required: bucket الخاص hq-visual-evidence غير جاهز أو حدّه/أنواعه قبل ترحيل المرفقات؛ طبّق supabase/message-attachments.sql باعتماد Ali. لم تُرسل الرسالة."
               : "visual_upload_failed: " + raw);
           }
           return { ref: "hq-visual:" + path, path: path, localOnly: false };
@@ -1566,6 +1610,27 @@
         return client.storage.from("hq-visual-evidence").remove([path])
           .then(function (res) { return !res.error; })
           .catch(function () { return false; });
+      },
+      // رابط موقع قصير بجلسة Ali المالكة فقط لعرض/تنزيل مرفق
+      // الشات؛ لا رابط عام ولا تخزين في service worker. المرجع
+      // يجب أن يكون hq-visual:messages/... وإلا رفض صريح.
+      getAttachmentSignedUrl: function (ref) {
+        var path = String(ref || "").replace(/^hq-visual:/, "");
+        if (path === String(ref || "") || !/^messages\/[A-Za-z0-9-]+\/[0-9a-f]{64}\.[a-z0-9]+$/.test(path) ||
+            !client.storage || typeof client.storage.from !== "function") {
+          return Promise.reject(new Error(
+            "attachment_signed_url_unavailable: مرجع المرفق ليس مسار bucket خاص صالحًا."));
+        }
+        return client.storage.from("hq-visual-evidence")
+          .createSignedUrl(path, 900)
+          .then(function (res) {
+            var url = res && res.data &&
+              (res.data.signedUrl || res.data.signed_url);
+            if (res.error || !url) {
+              throw new Error("attachment_signed_url_failed: تعذر توليد رابط عرض قصير للمرفق الخاص.");
+            }
+            return { url: url, expiresInSeconds: 900 };
+          });
       },
       getTaskApprovalAvailability: function () {
         if (taskApprovalAvailability !== null) {
@@ -1991,7 +2056,7 @@
   function makeUnavailableStore(message) {
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "uploadVisualEvidence",
-      "deleteVisualEvidence", "listTasks", "createTask",
+      "deleteVisualEvidence", "getAttachmentSignedUrl", "listTasks", "createTask",
       "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
       "listTaskEvidence", "decideTaskApproval", "listTaskProposals",
       "listTaskProposalEvidence", "decideTaskProposal",

@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v3";
+var SHELL_CACHE = "hq-shell-v4";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -30,6 +30,7 @@ var SHELL_ASSETS = [
   "./task-evidence.js",
   "./room-memory-context.js",
   "./visual-evidence.js",
+  "./chat-attachments.js",
   "./task-proposals.js",
   "./markdown.js",
   "./search.js",
@@ -61,6 +62,10 @@ function hasSensitiveParams(url) {
 }
 
 function isShellRequest(url) {
+  // مرفقات الشات وروابطها الموقعة وتخزين Supabase شبكة فقط أبدًا:
+  // لا صور/فيديو/ملفات ولا signed URLs في كاش القشرة.
+  if (/\/storage\/v1\//.test(url.pathname) ||
+      url.searchParams.has("token")) return false;
   return url.origin === self.location.origin &&
     !hasSensitiveParams(url) &&
     SHELL_PATHS[url.pathname] === true;

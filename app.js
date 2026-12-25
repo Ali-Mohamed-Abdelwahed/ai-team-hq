@@ -25,6 +25,11 @@
   // أن Muse يلتقط/يرفع بنفسه. الملفات هنا أصلية بلا تصغير،
   // والمعاينة وحدها مصغرة للعرض ولا تغيّر البايتات المرفوعة.
   var visualSelections = [];
+  // مرفقات شات عامة من زر 📎: صور/فيديو/ملفات حتى 3 وإجمالي
+  // 25MB، أصول بلا تصغير إلى bucket خاص. منفصلة عن fallback
+  // مهام Muse حتى لا يختلط مصدر ali_chat بسجل 3 فشل المهام.
+  var chatSelections = [];
+  var attachmentSignedCache = {};
   // اختيار مستلمي الرسالة الجاية حالة محلية في الواجهة وحدها، منفصلة
   // تمامًا عن seat.enabled في قاعدة البيانات. enabled تعني العضو
   // مفعّل/موقوف في بطاقته، ولا تعني أنه مختار لهذه الرسالة؛ الخلط
@@ -1444,6 +1449,158 @@
       });
     });
   }
+
+  function chatAttachModule() { return window.HQChatAttachments || null; }
+  function setChatAttachStatus(message, isError) {
+    var el = $("chatAttachStatus");
+    if (!el) return;
+    el.textContent = message || "";
+    el.classList.toggle("is-error", !!isError);
+    el.classList.toggle("is-success", !!message && !isError);
+  }
+  function inspectChatFile(file) {
+    return file.arrayBuffer().then(function (buffer) {
+      var mod = chatAttachModule();
+      if (!mod) throw new Error("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء.");
+      var bytes = new Uint8Array(buffer);
+      var checked = mod.validateAttachmentSelection([{
+        name: file.name, type: file.type, size: file.size, bytes: bytes
+      }]);
+      if (!checked.ok) throw new Error(checked.errors.map(function (e) {
+        return e.detail;
+      }).join(" "));
+      var info = checked.checked[0];
+      return crypto.subtle.digest("SHA-256", buffer).then(function (digest) {
+        var hex = Array.from(new Uint8Array(digest)).map(function (b) {
+          return b.toString(16).padStart(2, "0");
+        }).join("");
+        var item = {
+          file: file, previewUrl: URL.createObjectURL(file),
+          filename: file.name, kind: info.kind, mimeType: info.mime,
+          ext: info.ext, sizeBytes: file.size, sha256: "sha256:" + hex,
+          width: null, height: null, durationSeconds: null,
+          capturedAt: new Date(file.lastModified || Date.now()).toISOString()
+        };
+        if (info.kind === "image") {
+          var dims = window.createImageBitmap
+            ? createImageBitmap(file).then(function (bitmap) {
+                var out = { width: bitmap.width, height: bitmap.height };
+                if (bitmap.close) bitmap.close();
+                return out;
+              })
+            : new Promise(function (resolve, reject) {
+                var img = new Image();
+                img.onload = function () {
+                  resolve({ width: img.naturalWidth, height: img.naturalHeight });
+                };
+                img.onerror = function () {
+                  reject(new Error(file.name + ": تعذر قراءة أبعاد الصورة."));
+                };
+                img.src = item.previewUrl;
+              });
+          return dims.then(function (d) {
+            item.width = d.width; item.height = d.height;
+            return item;
+          }).catch(function (err) {
+            URL.revokeObjectURL(item.previewUrl);
+            throw err;
+          });
+        }
+        if (info.kind === "video") {
+          // مدة/أبعاد إن أتاحها المتصفح؛ غيابها لا يمنع الإرفاق
+          // ولا يُخترع رقم، والمعاينة بمشغل controls كما هي.
+          return new Promise(function (resolve) {
+            var video = document.createElement("video");
+            var done = false;
+            function finish() {
+              if (done) return;
+              done = true;
+              video.removeAttribute("src");
+              resolve(item);
+            }
+            video.preload = "metadata";
+            video.onloadedmetadata = function () {
+              item.width = video.videoWidth || null;
+              item.height = video.videoHeight || null;
+              item.durationSeconds = Number.isFinite(video.duration)
+                ? Math.round(video.duration * 10) / 10 : null;
+              finish();
+            };
+            video.onerror = finish;
+            setTimeout(finish, 3000);
+            video.src = item.previewUrl;
+          });
+        }
+        return item;
+      });
+    });
+  }
+  function renderChatSelections() {
+    var tray = $("chatAttachTray");
+    var box = $("chatAttachList");
+    if (!tray || !box) return;
+    tray.hidden = !chatSelections.length;
+    var mod = chatAttachModule();
+    box.innerHTML = chatSelections.map(function (item, index) {
+      var preview = item.kind === "image"
+        ? '<img class="chat-attach-thumb" src="' + esc(item.previewUrl) +
+          '" alt="معاينة ' + esc(item.filename) + '">'
+        : item.kind === "video"
+          ? '<video class="chat-attach-thumb" src="' + esc(item.previewUrl) +
+            '" controls preload="metadata" aria-label="معاينة فيديو ' +
+            esc(item.filename) + '"></video>'
+          : '<div class="chat-attach-fileicon" aria-hidden="true">.' +
+            esc(item.ext.toUpperCase()) + '</div>';
+      var dims = item.width && item.height
+        ? item.width + "×" + item.height + "px" : "";
+      var duration = item.durationSeconds != null
+        ? "مدة " + item.durationSeconds + " ثانية" : "";
+      var kindLabel = item.kind === "image" ? "صورة"
+        : item.kind === "video" ? "فيديو" : "ملف";
+      return '<article class="chat-attach-card">' + preview +
+        '<div class="chat-attach-meta"><b dir="ltr">' + esc(item.filename) + '</b>' +
+        '<p>' + kindLabel + " · " + esc(item.mimeType) + " · " +
+        esc(mod ? mod.humanSize(item.sizeBytes) : item.sizeBytes + "B") +
+        (dims ? " · " + dims : "") + (duration ? " · " + duration : "") +
+        ' · أصل بلا تصغير</p>' +
+        '<p class="visual-digest" dir="ltr" title="' + esc(item.sha256) + '">' +
+        esc(mod ? mod.shortDigest(item.sha256) : item.sha256) + '</p></div>' +
+        '<button type="button" class="btn btn-ghost-light btn-small chat-attach-remove" ' +
+        'data-chat-attach-remove="' + index + '" aria-label="حذف المرفق ' +
+        esc(item.filename) + '">حذف</button></article>';
+    }).join("");
+  }
+  function clearChatSelections() {
+    chatSelections.forEach(function (item) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+    chatSelections = [];
+    if ($("chatAttachFiles")) $("chatAttachFiles").value = "";
+    renderChatSelections();
+  }
+  function buildChatManifest(refs, text, room) {
+    var mod = chatAttachModule();
+    if (!mod) return { manifest: null, errors: [{
+      code: "chat_attachments_module_missing",
+      detail: "وحدة مرفقات الشات غير محملة؛ لم يُرسل شيء."
+    }] };
+    var manifest = mod.buildChatManifest({
+      roomName: room ? room.name : state.roomId,
+      text: text,
+      items: chatSelections.map(function (item, index) {
+        return {
+          ref: refs && refs[index] ? refs[index]
+            : "hq-visual:messages/pending/" + item.sha256.slice(7) + "." + item.ext,
+          filename: item.filename, kind: item.kind,
+          mimeType: item.mimeType, sizeBytes: item.sizeBytes,
+          sha256: item.sha256, width: item.width, height: item.height,
+          durationSeconds: item.durationSeconds,
+          capturedAt: item.capturedAt
+        };
+      })
+    });
+    return { manifest: manifest, errors: mod.attachmentManifestErrors(manifest) };
+  }
   function buildAliFallbackManifest(refs) {
     captureVisualMetadataFromDom();
     var mod = visualModule();
@@ -1484,12 +1641,150 @@
   function visualBodyParts(body) {
     var raw = String(body || "");
     var marker = raw.indexOf("\n[حزمة بصرية]");
+    var attachMarker = raw.indexOf("\n[مرفقات شات]");
+    if (attachMarker !== -1 && (marker === -1 || attachMarker < marker)) {
+      marker = attachMarker;
+    }
     var mod = visualModule();
     var manifest = mod ? mod.parseManifestFromBody(raw) : null;
     var display = marker === -1
       ? raw.replace(/^visual_manifest_json:.*$/m, "").trim()
       : raw.slice(0, marker).trim();
+    display = display.replace(/^attachment_manifest_json:.*$/m, "").trim();
     return { display: display, manifest: manifest };
+  }
+
+  function manifestForMessage(m) {
+    if (m && m.attachments && Array.isArray(m.attachments.attachments)) {
+      return m.attachments;
+    }
+    var parts = visualBodyParts(m && m.body);
+    if (parts.manifest && parts.manifest.images &&
+        parts.manifest.images.length) {
+      var legacy = Object.assign({}, parts.manifest);
+      legacy.attachments = parts.manifest.images.map(function (image) {
+        return Object.assign({ kind: "image", ref: image.screenshot_ref }, image);
+      });
+      return legacy;
+    }
+    return null;
+  }
+  function messageAttachmentsHtml(m) {
+    var manifest = manifestForMessage(m);
+    if (!manifest || !manifest.attachments || !manifest.attachments.length) {
+      return "";
+    }
+    var mod = chatAttachModule();
+    var figures = manifest.attachments.map(function (a) {
+      var dims = a.width && a.height ? a.width + "×" + a.height + "px" : "";
+      var duration = a.duration_seconds != null
+        ? "مدة " + a.duration_seconds + " ثانية" : "";
+      var meta = '<figcaption><b dir="ltr">' + esc(a.filename || "مرفق") +
+        '</b> · ' + esc(a.mime_type || a.kind || "") + " · " +
+        esc(mod ? mod.humanSize(a.size_bytes) : (a.size_bytes || "?") + "B") +
+        (dims ? " · " + dims : "") + (duration ? " · " + duration : "") +
+        '<br><code dir="ltr" title="' + esc(a.sha256 || "") + '">' +
+        esc(mod ? mod.shortDigest(a.sha256) : (a.sha256 || "")) +
+        '</code></figcaption>';
+      var media = a.kind === "image"
+        ? '<img class="chat-msg-image" data-attach-media alt="الصورة المرفقة ' +
+          esc(a.filename || "") + '" tabindex="0" role="button" ' +
+          'aria-label="تكبير الصورة ' + esc(a.filename || "") + '" hidden>'
+        : a.kind === "video"
+          ? '<video data-attach-media controls preload="metadata" ' +
+            'aria-label="فيديو مرفق ' + esc(a.filename || "") + '" hidden></video>'
+          : '<a class="attach-open" data-attach-media target="_blank" ' +
+            'rel="noopener" download="' + esc(a.filename || "attachment") +
+            '" aria-label="تنزيل الملف ' + esc(a.filename || "") +
+            '" hidden>تنزيل الملف ⬇</a>';
+      return '<figure class="message-attachment" data-attach-ref="' +
+        esc(a.ref || a.screenshot_ref || "") + '" data-attach-kind="' +
+        esc(a.kind || "") + '" data-attach-filename="' +
+        esc(a.filename || "") + '" data-attach-digest="' +
+        esc(a.sha256 || "") + '" data-attach-dims="' + esc(dims) + '">' +
+        media +
+        '<span class="attach-state" data-attach-state role="status">' +
+        'بجهز رابط عرض خاص قصير من bucket المقر…</span>' +
+        '<button type="button" class="btn btn-ghost-light btn-small" ' +
+        'data-attach-retry hidden>إعادة محاولة تحميل المرفق</button>' +
+        meta + '</figure>';
+    }).join("");
+    return '<div class="message-attachments" aria-label="مرفقات الرسالة">' +
+      figures + '</div>';
+  }
+  function setAttachmentMedia(figure, url) {
+    var media = figure.querySelector("[data-attach-media]");
+    var stateEl = figure.querySelector("[data-attach-state]");
+    var retry = figure.querySelector("[data-attach-retry]");
+    if (!media) return;
+    function failed() {
+      media.hidden = true;
+      if (stateEl) {
+        stateEl.hidden = false;
+        stateEl.classList.add("is-error");
+        stateEl.textContent = "تعذر تحميل المرفق من التخزين الخاص؛ " +
+          "الرابط القصير قد انتهى أو الملف غير متاح. لم نعرض بديلًا وهميًا.";
+      }
+      if (retry) retry.hidden = false;
+      delete attachmentSignedCache[figure.getAttribute("data-attach-ref")];
+    }
+    media.onerror = failed;
+    if (media.tagName === "A") media.href = url;
+    else media.src = url;
+    media.hidden = false;
+    if (stateEl) stateEl.hidden = true;
+    if (retry) retry.hidden = true;
+    figure.setAttribute("data-attach-loaded", "1");
+  }
+  function hydrateMessageAttachments(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-attach-ref]").forEach(function (figure) {
+      if (figure.getAttribute("data-attach-loaded") === "1" ||
+          figure.getAttribute("data-attach-loading") === "1") return;
+      var ref = figure.getAttribute("data-attach-ref");
+      var cached = attachmentSignedCache[ref];
+      if (cached && cached.expiresAt > Date.now() + 30000) {
+        setAttachmentMedia(figure, cached.url);
+        return;
+      }
+      figure.setAttribute("data-attach-loading", "1");
+      store.getAttachmentSignedUrl(ref).then(function (result) {
+        attachmentSignedCache[ref] = {
+          url: result.url,
+          expiresAt: Date.now() + (result.expiresInSeconds || 900) * 1000
+        };
+        if (figure.isConnected) setAttachmentMedia(figure, result.url);
+      }).catch(function (err) {
+        if (!figure.isConnected) return;
+        var stateEl = figure.querySelector("[data-attach-state]");
+        var retry = figure.querySelector("[data-attach-retry]");
+        if (stateEl) {
+          stateEl.hidden = false;
+          stateEl.classList.add("is-error");
+          stateEl.textContent = "المرفق مسجل في الرسالة لكن تعذر جلب رابط عرضه الخاص: " +
+            String((err && err.message) || err);
+        }
+        if (retry) retry.hidden = false;
+      }).then(function () {
+        figure.removeAttribute("data-attach-loading");
+      });
+    });
+  }
+  function openChatImage(figure) {
+    var dialog = $("chatImageDialog");
+    var img = figure && figure.querySelector("img.chat-msg-image");
+    if (!dialog || !img || !img.src) return;
+    $("chatImageTitle").textContent =
+      figure.getAttribute("data-attach-filename") || "صورة مرفقة";
+    $("chatImageFull").src = img.src;
+    $("chatImageFull").alt = img.alt || "الصورة المرفقة مكبرة";
+    var mod = chatAttachModule();
+    $("chatImageMeta").textContent =
+      (figure.getAttribute("data-attach-dims") || "") + " · " +
+      (mod ? mod.shortDigest(figure.getAttribute("data-attach-digest")) : "");
+    if (typeof dialog.showModal === "function" && !dialog.open) {
+      dialog.showModal();
+    }
   }
   function messageVisualHtml(body) {
     var parts = visualBodyParts(body);
@@ -1639,6 +1934,7 @@
         (m.senderType === "agent"
           ? agentBodyHtml(visualBodyParts(m.body).display)
           : plainBodyHtml(visualBodyParts(m.body).display)) +
+        messageAttachmentsHtml(m) +
         messageVisualHtml(m.body) +
         deliveryChipsHtml(m) +
         '<div class="msg-meta"><time>' + esc(fmtDate(m.createdAt)) + "</time>" +
@@ -1649,6 +1945,7 @@
         "</div></article>";
     }).join("") + typingHtml;
     enhanceMarkdown(box);
+    hydrateMessageAttachments(box);
     box.scrollTop = scrollBottom ? box.scrollHeight : prevTop;
   }
 
@@ -3121,6 +3418,79 @@
     }
   });
 
+
+  renderChatSelections();
+  $("chatAttachBtn").addEventListener("click", function () {
+    $("chatAttachFiles").click();
+  });
+  $("chatAttachFiles").addEventListener("change", function (e) {
+    var files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    var mod = chatAttachModule();
+    if (!mod) {
+      setChatAttachStatus("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء.", true);
+      $("chatAttachTray").hidden = false;
+      return;
+    }
+    if (chatSelections.length + files.length > mod.MAX_ATTACHMENTS) {
+      $("chatAttachTray").hidden = false;
+      setChatAttachStatus("الحد الأقصى 3 مرفقات إجمالًا في الرسالة؛ لم تُضف المجموعة.", true);
+      return;
+    }
+    $("chatAttachTray").hidden = false;
+    setChatAttachStatus("بفحص بايتات المرفقات وأنواعها وأحجامها بالأصل بلا تصغير…");
+    Promise.all(files.map(inspectChatFile)).then(function (items) {
+      var digests = {};
+      chatSelections.forEach(function (item) { digests[item.sha256] = true; });
+      var duplicate = items.some(function (item) {
+        if (digests[item.sha256]) return true;
+        digests[item.sha256] = true;
+        return false;
+      });
+      var total = chatSelections.concat(items).reduce(function (sum, item) {
+        return sum + item.sizeBytes;
+      }, 0);
+      if (duplicate || total > mod.MAX_TOTAL_BYTES) {
+        items.forEach(function (item) { URL.revokeObjectURL(item.previewUrl); });
+        setChatAttachStatus(duplicate
+          ? "في مرفق مكرر بنفس البصمة؛ لم تُضف المجموعة."
+          : "إجمالي المرفقات " + mod.humanSize(total) +
+            " فوق حد 25MB لرسالة Gmail؛ لم تُضف المجموعة ولا صغّرنا شيئًا صامتًا.", true);
+        return;
+      }
+      chatSelections = chatSelections.concat(items);
+      renderChatSelections();
+      setChatAttachStatus("اتضاف " + items.length + " مرفق للمعاينة (" +
+        chatSelections.length + "/3 · إجمالي " + mod.humanSize(total) +
+        "). راجع الخصوصية في الصور والفيديو ثم ابعت؛ لم يُرفع شيء بعد.");
+    }).catch(function (err) {
+      setChatAttachStatus(String((err && err.message) || err) +
+        " لم تُضف المجموعة وبقيت مسودتك كما هي.", true);
+    });
+  });
+  $("chatAttachList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-chat-attach-remove]");
+    if (!btn) return;
+    var index = Number(btn.getAttribute("data-chat-attach-remove"));
+    var removed = chatSelections.splice(index, 1)[0];
+    if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    renderChatSelections();
+    if (chatSelections.length) {
+      setChatAttachStatus("اتشال «" + removed.filename +
+        "» من مسودة المرفقات؛ لم يكن قد رُفع شيء.");
+    }
+  });
+  if ($("chatImageClose")) {
+    $("chatImageClose").addEventListener("click", function () {
+      var dialog = $("chatImageDialog");
+      if (dialog && dialog.open) dialog.close();
+    });
+    $("chatImageDialog").addEventListener("click", function (e) {
+      if (e.target === e.currentTarget) e.currentTarget.close();
+    });
+  }
+
   renderVisualSelections();
   $("visualFiles").addEventListener("change", function (e) {
     var files = Array.from(e.target.files || []);
@@ -3164,12 +3534,14 @@
     setVisualStatus("اتشالت الصورة من مسودة fallback؛ لم يكن قد رُفع شيء.");
   });
 
-  function sendComposerMessage(text, body, info, room, recipientIds, mentionNames) {
+  function sendComposerMessage(text, body, info, room, recipientIds, mentionNames, attachmentManifest) {
     var createdMessage = null;
     return store.createMessage({
       roomId: state.roomId, senderType: "ali", senderId: "ali", senderName: "Ali",
       body: body, recipients: recipientIds, mentions: mentionNames,
-      routingStatus: recipientIds.length ? "اتسجلت في الغرفة" : "بدون مستلمين"
+      routingStatus: recipientIds.length ? "اتسجلت في الغرفة" : "بدون مستلمين",
+      hasAttachments: !!attachmentManifest,
+      attachments: attachmentManifest || null
     }).then(function (created) {
       createdMessage = created;
       var chain = Promise.resolve();
@@ -3212,11 +3584,17 @@
   $("composerForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var text = $("composerText").value.trim();
-    if (!text) {
+    if (!text && !chatSelections.length) {
       if (visualSelections.length) {
         setVisualStatus("اكتب نص المهمة/السؤال مع السكرين؛ الصورة وحدها بلا نطاق لا تُرسل.", true);
         $("composerText").focus();
       }
+      return;
+    }
+    if (chatSelections.length && visualSelections.length) {
+      $("chatAttachTray").hidden = false;
+      setChatAttachStatus("عندك مرفقات شات وfallback مهام في نفس المسودة؛ " +
+        "ابعت كل مسار لوحده حتى لا يختلط مصدر ali_chat بسجل فشل Muse. لم يُرسل شيء.", true);
       return;
     }
     var info = computeRecipients(text);
@@ -3226,6 +3604,87 @@
       return s.handle || s.name;
     });
     if (info.parsed.all) mentionNames.unshift("all");
+    if (chatSelections.length) {
+      var chatBuilt = buildChatManifest(null, text, room);
+      if (chatBuilt.errors.length) {
+        $("chatAttachTray").hidden = false;
+        setChatAttachStatus("لم يُرفع ولم يُرسل شيء: " + chatBuilt.errors.map(
+          function (error) { return error.detail; }).join(" "), true);
+        return;
+      }
+      var chatSendButton = e.target.querySelector(".btn-send");
+      var chatAttachButton = $("chatAttachBtn");
+      if (chatSendButton) chatSendButton.disabled = true;
+      if (chatAttachButton) chatAttachButton.disabled = true;
+      var chatUploaded = [];
+      var chatChain = Promise.resolve();
+      chatSelections.forEach(function (item, index) {
+        chatChain = chatChain.then(function () {
+          setChatAttachStatus("برفع المرفق " + (index + 1) + "/" +
+            chatSelections.length + " «" + item.filename +
+            "» بالأصل إلى bucket خاص…");
+          return store.uploadVisualEvidence(item.file, {
+            sha256: item.sha256, mime_type: item.mimeType
+          }).then(function (result) {
+            chatUploaded[index] = result;
+          });
+        });
+      });
+      chatChain.then(function () {
+        var refs = chatUploaded.map(function (result) { return result.ref; });
+        var finalBuilt = buildChatManifest(refs, text, room);
+        if (finalBuilt.errors.length) {
+          throw new Error(finalBuilt.errors.map(function (error) {
+            return error.detail;
+          }).join(" "));
+        }
+        var manifest = finalBuilt.manifest;
+        var displayText = text || "📎 مرفقات في الشات";
+        var body = displayText + "\n\n[مرفقات شات]\n" +
+          "attachment_manifest_json: " + JSON.stringify(manifest) + "\n" +
+          manifest.attachments.map(function (a) {
+            return "filename: " + a.filename + " · kind: " + a.kind +
+              " · mime_type: " + a.mime_type + " · size_bytes: " + a.size_bytes +
+              (a.width && a.height ? " · dimensions: " + a.width + "x" + a.height : "") +
+              "\nattachment_ref: " + a.ref +
+              "\nattachment_sha256: " + a.sha256;
+          }).join("\n") +
+          "\nالمصدر: Ali أرفقها بنفسه في الشات بعد تحذير الخصوصية. " +
+          "المرفق يجب أن يصلك عبر قناتك فعلًا (مرفق بريد لInstinct أو مدخل محتوى لGemini حيث يدعم النوع)؛ " +
+          "النص والmanifest وحدهما ليسا رؤية أو قراءة. إن شاهدت/قرأت فعلًا اذكر تفصيلة من المحتوى مع filename، " +
+          "وإن لم يصلك أو لم تستطع فتحه صرّح بذلك بدل التخمين.";
+        return sendComposerMessage(
+          text, body, info, room, recipientIds, mentionNames, manifest);
+      }).then(function () {
+        var localOnly = chatUploaded.some(function (result) {
+          return result && result.localOnly;
+        });
+        clearChatSelections();
+        if (localOnly) {
+          $("chatAttachTray").hidden = false;
+          setChatAttachStatus("اتسجلت الرسالة محليًا بmanifest فقط؛ الوضع المحلي لا bucket خاص فيه ولا توصيل مرفق مثبت لعضو.", true);
+        }
+      }).catch(function (err) {
+        var cleanup = err && err.createdMessage
+          ? Promise.resolve()
+          : Promise.all(chatUploaded.filter(Boolean).map(function (result) {
+              return store.deleteVisualEvidence(result.ref).catch(function () {
+                return false;
+              });
+            }));
+        return cleanup.then(function () {
+          $("chatAttachTray").hidden = false;
+          setChatAttachStatus((err && err.createdMessage
+            ? "الرسالة اتسجلت لكن خطوة بعدها فشلت؛ لم أحذف المرفقات حتى لا تنكسر الرسالة: "
+            : "فشل رفع/إرسال مرفق، فلم تُرسل رسالة ناقصة وبقيت مسودتك ومعاينات المرفقات كما هي: ") +
+            String((err && err.message) || err), true);
+        });
+      }).then(function () {
+        if (chatSendButton) chatSendButton.disabled = false;
+        if (chatAttachButton) chatAttachButton.disabled = false;
+      });
+      return;
+    }
     if (!visualSelections.length) {
       sendComposerMessage(text, text, info, room, recipientIds, mentionNames)
         .catch(function (err) { showAppError(err); });
@@ -3298,6 +3757,13 @@
     });
   });
 
+  $("messages").addEventListener("keydown", function (e) {
+    if ((e.key === "Enter" || e.key === " ") &&
+        e.target.classList && e.target.classList.contains("chat-msg-image")) {
+      e.preventDefault();
+      openChatImage(e.target.closest("[data-attach-ref]"));
+    }
+  });
   $("packetFromMessageBtn").addEventListener("click", function () {
     var text = $("composerText").value.trim();
     if (!text) {
@@ -3316,6 +3782,28 @@
   });
 
   $("messages").addEventListener("click", function (e) {
+    var retry = e.target.closest("[data-attach-retry]");
+    if (retry) {
+      var retryFigure = retry.closest("[data-attach-ref]");
+      if (retryFigure) {
+        delete attachmentSignedCache[retryFigure.getAttribute("data-attach-ref")];
+        retryFigure.removeAttribute("data-attach-loaded");
+        var retryState = retryFigure.querySelector("[data-attach-state]");
+        if (retryState) {
+          retryState.hidden = false;
+          retryState.classList.remove("is-error");
+          retryState.textContent = "بجهز رابط عرض خاص قصير من bucket المقر…";
+        }
+        retry.hidden = true;
+        hydrateMessageAttachments($("messages"));
+      }
+      return;
+    }
+    var chatImg = e.target.closest("img.chat-msg-image");
+    if (chatImg) {
+      openChatImage(chatImg.closest("[data-attach-ref]"));
+      return;
+    }
     var btn = e.target.closest("[data-packet-msg]");
     if (!btn) return;
     var msg = state.messages.filter(function (m) { return m.id === btn.getAttribute("data-packet-msg"); })[0];

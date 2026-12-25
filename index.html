@@ -215,9 +215,20 @@
         </div>
         <form id="composerForm">
           <label class="sr-only" for="composerText">اكتب رسالتك</label>
-          <div class="composer-input-wrap">
-            <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... أو اكتب @ واختار مين يرد" aria-autocomplete="list" aria-controls="mentionMenu" aria-expanded="false"></textarea>
-            <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="اختر من تريد منشنه" hidden></div>
+          <div class="composer-input-row">
+            <div class="composer-input-wrap">
+              <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... أو اكتب @ واختار مين يرد" aria-autocomplete="list" aria-controls="mentionMenu" aria-expanded="false"></textarea>
+              <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="اختر من تريد منشنه" hidden></div>
+            </div>
+            <button class="btn btn-attach" id="chatAttachBtn" type="button" aria-label="إرفاق صورة أو فيديو أو ملف" title="إرفاق صورة/فيديو/ملف: حتى 3 مرفقات وإجمالي 25MB">📎<span>إرفاق</span></button>
+            <input id="chatAttachFiles" type="file" class="sr-only" multiple
+              accept=".png,.jpg,.jpeg,.mp4,.webm,.mov,.pdf,.txt,.md,.csv,.json,.docx,.xlsx,.pptx,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,application/pdf,text/plain,text/markdown,text/csv,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+              aria-label="اختيار صور أو فيديو أو ملفات للإرفاق">
+          </div>
+          <div class="chat-attach-tray" id="chatAttachTray" hidden>
+            <p class="chat-attach-privacy"><b>خصوصية:</b> في الصور والفيديو قص/اخفِ ما خارج النطاق وأي سر أو نافذة خاصة قبل الإرسال؛ أي شيء ظاهر أو مسموع يصبح جزءًا من السجل ويصل للأعضاء المختارين كمرفق. الحدود: صورة PNG/JPG ≤5MB، فيديو MP4/WebM/MOV ≤20MB، ملف PDF/TXT/MD/CSV/JSON/DOCX/XLSX/PPTX ≤10MB، حتى 3 مرفقات وإجمالي 25MB، بالأصل بلا تصغير.</p>
+            <div class="chat-attach-list" id="chatAttachList" aria-live="polite"></div>
+            <p class="hint chat-attach-status" id="chatAttachStatus" role="status" aria-live="polite"></p>
           </div>
           <details class="visual-fallback" id="visualFallback">
             <summary>بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</summary>
@@ -726,11 +737,21 @@
 
 <!-- مكتبة supabase-js الرسمية من CDN: تُستخدم فقط إن مُلئ config.js،
      وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
+<dialog id="chatImageDialog" class="chat-image-dialog" aria-labelledby="chatImageTitle">
+  <div class="chat-image-dialog-head">
+    <strong id="chatImageTitle">صورة مرفقة</strong>
+    <button class="btn btn-ghost-light btn-small" id="chatImageClose" type="button" aria-label="إغلاق الصورة المكبرة">إغلاق ✕</button>
+  </div>
+  <img id="chatImageFull" alt="الصورة المرفقة مكبرة">
+  <p class="hint" id="chatImageMeta"></p>
+</dialog>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="task-workflow.js"></script>
 <script src="task-evidence.js"></script>
 <script src="room-memory-context.js"></script>
 <script src="visual-evidence.js"></script>
+<script src="chat-attachments.js"></script>
 <script src="task-proposals.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
