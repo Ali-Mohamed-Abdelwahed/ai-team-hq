@@ -420,7 +420,7 @@ language sql
 immutable
 set search_path = public
 as $$
-  select encode(digest(convert_to(jsonb_build_object(
+  select encode(sha256(convert_to(jsonb_build_object(
     'proposer_seat_id', p_proposer_seat_id,
     'project_id', p_project_id,
     'title', p_title,
@@ -448,7 +448,7 @@ as $$
     'unknowns', p_unknowns,
     'stop_conditions', p_stop_conditions,
     'no_allow_always_ack', p_no_allow_always_ack
-  )::text, 'UTF8'), 'sha256'), 'hex');
+  )::text, 'UTF8')), 'hex');
 $$;
 
 create or replace function public.hq_choose_proposal_gate_reviewer(
