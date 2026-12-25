@@ -42,6 +42,10 @@
   var state = {
     seats: [], projects: [], messages: [], deliveries: [], tasks: [], responses: [], activity: [],
     discussions: [], discussionReplies: [], roomMemory: [], taskApprovalsAvailable: true,
+    taskEvidence: [], taskEvidenceAvailable: true, taskEvidenceError: "",
+    taskProposals: [], taskProposalsAvailable: true, taskProposalsError: "",
+    taskProposalEvidence: [], taskProposalEvidenceAvailable: true,
+    taskProposalEvidenceError: "",
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
     responseRoomFilter: "الكل", logRoomFilter: "الكل"
@@ -74,7 +78,21 @@
     return clean.charAt(0).toUpperCase() + (digit ? digit[0] : "");
   }
   function seatLabel(seat) {
-    return seat ? seat.name + (seat.handle ? " (@" + seat.handle + ")" : "") : "";
+    // عزل اتجاهي صريح: المقبض اللاتيني داخل نص عربي/RTL يظهر
+    // @instinct1 لا instinct1@، حتى في option والحزم النصية.
+    return seat ? seat.name + (seat.handle ? " (\u2066@" + seat.handle + "\u2069)" : "") : "";
+  }
+  function seatLabelHtml(seat) {
+    if (!seat) return "";
+    return esc(seat.name) + (seat.handle
+      ? ' (<bdi class="handle-ltr" dir="ltr">@' + esc(seat.handle) + "</bdi>)"
+      : "");
+  }
+  function shortConnectionLabel(seat) {
+    if (!seat) return "غير متصل";
+    if (seat.connection === "connected") return "متصل";
+    if (seat.connection === "browser") return "غير متصل بعد";
+    return "غير متصل";
   }
   function methodLabel(seat) { return METHODS[seat.method] || seat.method || ""; }
 
@@ -641,7 +659,7 @@
         '<span class="avatar" style="background:' + esc(option.color) + '" aria-hidden="true">' +
         esc(option.initialText) + "</span>" +
         '<span class="mention-main"><span class="mention-name">' + esc(option.name) + "</span>" +
-        '<span class="mention-handle">@' + esc(option.handle) + "</span></span>" +
+        '<span class="mention-handle" dir="ltr">@' + esc(option.handle) + "</span></span>" +
         '<span class="mention-status">' + esc(option.status) + "</span></button>";
     }).join("");
     input.setAttribute("aria-activedescendant", "mention-option-" + mentionMenu.active);
@@ -713,8 +731,9 @@
       var open = openTasksIn(p.id);
       var last = lastActivityIn(p.id);
       return '<button type="button" class="room-btn' + (p.id === state.roomId ? " is-active" : "") +
-        '" data-room="' + esc(p.id) + '">' +
-        "<b>" + esc(p.name) + '<span class="room-count">' + open + " مهمة مفتوحة</span></b>" +
+        '" data-room="' + esc(p.id) + '" title="' + esc(p.name + (p.status ? " — " + p.status : "")) + '">' +
+        '<span class="room-btn-main"><span class="room-name">' + esc(p.name) + '</span>' +
+        '<span class="room-count">' + open + " مهمة مفتوحة</span></span>" +
         '<span class="room-meta">' + esc(p.status || "") +
         (last ? " · آخر نشاط " + esc(last) : "") + "</span></button>";
     }).join("");
@@ -747,12 +766,13 @@
         : "المنشن بيحدد مستلمي الرسالة دي؛ الدوس هنا بيغيّر اختيارك الافتراضي من الشرائح" +
           " (" + s.name + " " + (locallySelected ? "مختار افتراضيًا" : "مش مختار افتراضيًا") + ")";
       return '<button type="button" class="member-chip' + (isEffective ? "" : " is-off") +
-        '" data-chip="' + esc(s.id) + '" title="' + esc(title) + '"' +
+        '" data-chip="' + esc(s.id) + '" title="' + esc(title + " · " + (s.connectionLabel || shortConnectionLabel(s))) + '"' +
+        ' aria-label="' + esc(s.name + "، " + (s.connectionLabel || shortConnectionLabel(s)) + "، " + chipLabel(s, isEffective)) + '"' +
         ' aria-pressed="' + (isEffective ? "true" : "false") + '">' +
         '<span class="avatar" style="background:' + esc(s.color) + '" aria-hidden="true">' + esc(initial(s.name)) + "</span>" +
-        "<span><span class=\"chip-name\">" + esc(s.name) + "</span>" +
-        '<span class="chip-status"><span class="' + dotClass(s) + '"></span>' + esc(s.connectionLabel) + "</span></span>" +
-        '<span class="will-reply">' + chipLabel(s, isEffective) + "</span>" +
+        '<span class="chip-main"><span class="chip-name">' + esc(s.name) + "</span>" +
+        '<span class="chip-status"><span class="' + dotClass(s) + '"></span>' + esc(shortConnectionLabel(s)) +
+        ' <span class="will-reply">' + chipLabel(s, isEffective) + "</span></span></span>" +
         "</button>";
     }).join("");
   }
@@ -782,7 +802,7 @@
         '<p class="role">' + esc(s.role) + "</p>" +
         '<p><span class="' + chipClass + '">' + esc(s.connectionLabel) + "</span> " +
         '<span class="hint">طريقة التوصيل: ' + esc(methodLabel(s)) +
-        (s.contact ? " · " + esc(s.contact) : "") + " · منشن: @" + esc(s.handle || s.name) + "</span></p>" +
+        (s.contact ? " · " + esc(s.contact) : "") + ' · منشن: <bdi class="handle-ltr" dir="ltr">@' + esc(s.handle || s.name) + "</bdi></span></p>" +
         (s.note ? '<p class="note">' + esc(s.note) + "</p>" : "") +
         '<p class="last-task">آخر مهمة: <b>' +
         (last ? esc(last.title) + " (" + esc(last.status) + (lastRoom ? " · " + esc(lastRoom.name) : "") + ")"
@@ -835,8 +855,13 @@
   var DISCUSSION_STATUS = {
     active: "قيد النقاش", synthesis: "بانتظار تركيب Muse",
     awaiting_approval: "بانتظار اعتماد Ali", approved: "معتمدة من Ali",
-    changes_requested: "طلب Ali تعديلًا", rejected: "رفضها Ali"
+    changes_requested: "طلب Ali تعديلًا", rejected: "رفضها Ali",
+    cancelled: "ملغاة"
   };
+  var DISCUSSION_CANCELLABLE = ["active", "synthesis", "awaiting_approval", "changes_requested"];
+  function discussionCanCancel(session) {
+    return !!session && DISCUSSION_CANCELLABLE.indexOf(session.status) !== -1;
+  }
   function discussionById(id) {
     return (state.discussions || []).filter(function (d) { return d.id === id; })[0] || null;
   }
@@ -1019,13 +1044,28 @@
         return !!discussionReplyOf(session, Math.min(round, 3), s.id);
       }).length;
       var statusLabel = DISCUSSION_STATUS[session.status] || session.status;
-      var head = '<article class="discussion-card" data-discussion="' + esc(session.id) + '">' +
-        '<div class="discussion-top"><div><h3>' + esc(session.title) + '</h3>' +
+      var isCancelled = session.status === "cancelled";
+      var head = '<article class="discussion-card' + (isCancelled ? " is-cancelled" : "") +
+        '" data-discussion="' + esc(session.id) + '">' +
+        '<div class="discussion-top"><div class="discussion-title"><h3>' + esc(session.title) + '</h3>' +
         '<p class="discussion-question">' + esc(session.question || "") + '</p></div>' +
-        '<span class="status-chip' + (session.status === "approved" ? " status-done" : session.status === "awaiting_approval" ? " status-approval" : "") + '">' +
-        esc(statusLabel) + ' · الجولة ' + esc(round) + '/٤ ' + esc(meta.name) + '</span></div>' +
+        '<div class="discussion-head-actions">' +
+        '<span class="status-chip' + (session.status === "approved" ? " status-done" : session.status === "awaiting_approval" ? " status-approval" : isCancelled ? " status-cancelled" : "") + '">' +
+        esc(statusLabel) + (isCancelled ? ' عند الجولة ' : ' · الجولة ') + esc(round) + '/٤ ' + esc(meta.name) + '</span>' +
+        (discussionCanCancel(session)
+          ? '<button type="button" class="btn btn-bad btn-small discussion-cancel-btn" data-disc-act="cancel-session">إلغاء الجلسة</button>'
+          : "") +
+        '<span class="hint discussion-cancel-error" data-disc-cancel-error role="alert" hidden></span>' +
+        '</div></div>' +
+        (isCancelled
+          ? '<p class="discussion-cancelled-note"><b>أُلغيت الجلسة' +
+            (session.cancelledAt ? ' في ' + esc(fmtDate(session.cancelledAt)) : "") +
+            '.</b> توقفت الجولات القادمة، والردود الموجودة محفوظة تحت للقراءة، ولا رأي منسوب لمن لم يرد.</p>'
+          : "") +
         '<ol class="round-steps">' + [1, 2, 3, 4].map(function (r) {
-          var cls = r < round || session.status === "approved" ? "is-done" : r === round ? "is-current" : "";
+          var cls = r < round || session.status === "approved" ? "is-done"
+            : r === round && isCancelled ? "is-cancelled"
+            : r === round ? "is-current" : "";
           return '<li class="' + cls + '">' + esc(ROUND_META[r].short) + '</li>';
         }).join("") + '</ol>' +
         '<p class="discussion-meta">' + esc(meta.desc) + '</p>' +
@@ -1038,13 +1078,22 @@
             : !!discussionReplyOf(session, 3, seat.id);
           var skipped = skippedInRound(session, Math.min(round, 3)).indexOf(seat.id) !== -1;
           var role = discussionRoleLabel(session, seat.id);
-          return '<span class="disc-participant' + (replied ? " has-replied" : "") + '">' +
+          var participantState = replied ? "replied" : skipped ? "skipped"
+            : isCancelled ? "cancelled"
+            : seat.connection !== "connected" ? "unconnected" : "waiting";
+          var participantStateLabel = replied ? "رد ✓"
+            : skipped ? "تم تخطيه"
+            : isCancelled ? "لم يرد قبل الإلغاء"
+            : participantState === "unconnected" ? "غير متصل بعد" : "بانتظار الرد";
+          return '<span class="disc-participant is-' + participantState + (replied ? " has-replied" : "") +
+            '" title="' + esc(seat.connectionLabel || shortConnectionLabel(seat)) + '">' +
             '<span class="avatar disc-avatar" style="background:' + esc(seat.color) + '" aria-hidden="true">' + esc(initial(seat.name)) + '</span>' +
-            '<span><b>' + esc(seatLabel(seat)) + '</b>' +
-            (role ? '<small>' + esc(role) + '</small>' : "") +
-            '<small>' + esc(seat.connectionLabel) + ' · ' +
-            (replied ? "رد في الجولة " + Math.min(round, 3) : skipped ? "تم تخطيه بتأكيد Ali" : "بانتظار الرد") +
-            '</small></span></span>';
+            '<span class="disc-participant-main"><b>' + seatLabelHtml(seat) + '</b>' +
+            (role ? '<small class="disc-participant-role">' + esc(role) + '</small>' : "") +
+            '</span>' +
+            '<span class="disc-state disc-state-' + participantState + '">' +
+            '<span class="disc-state-dot" aria-hidden="true"></span>' + esc(participantStateLabel) +
+            (replied ? ' · جولة ' + Math.min(round, 3) : "") + '</span></span>';
         }).join("") + '</div>';
 
       var thread = '<div class="discussion-thread">';
@@ -1053,20 +1102,22 @@
         if (!replies.length && r > round) return;
         thread += '<h4>الجولة ' + r + ': ' + esc(ROUND_META[r].name) + '</h4>';
         if (!replies.length) {
-          thread += '<p class="disc-empty">لا ردود مسجلة في الجولة دي لسه. ولّد حزمة كل مشارك وسلّمها بطريقته، والصق رده هنا باسمه.</p>';
+          thread += '<p class="disc-empty">' + (isCancelled
+            ? "لا ردود مسجلة في الجولة دي، وأُلغيت الجلسة قبل اكتمالها. لا رأي منسوب لمن لم يرد."
+            : "لا ردود مسجلة في الجولة دي لسه. ولّد حزمة كل مشارك وسلّمها بطريقته، والصق رده هنا باسمه.") + '</p>';
         }
         thread += replies.map(function (reply) {
           var seat = seatById(reply.seatId);
           return '<article class="disc-reply"' + (seat ? ' style="border-inline-start:4px solid ' + esc(seat.color) + '"' : "") + '>' +
             '<div class="msg-name"><span' + (seat ? ' style="color:' + esc(seat.color) + '"' : "") + '>' +
-            esc(seat ? seatLabel(seat) : reply.seatId) + '</span>' +
+            (seat ? seatLabelHtml(seat) : esc(reply.seatId)) + '</span>' +
             '<span class="hint">' + esc(fmtDate(reply.createdAt)) + '</span></div>' +
             agentBodyHtml(reply.body) + '</article>';
         }).join("");
         var skipped = skippedInRound(session, r);
         if (skipped.length) {
           thread += '<p class="disc-skipped">تخطى Ali صراحة في الجولة ' + r + ': ' +
-            esc(skipped.map(function (id) { var s = seatById(id); return s ? seatLabel(s) : id; }).join("، ")) +
+            skipped.map(function (id) { var s = seatById(id); return s ? seatLabelHtml(s) : esc(id); }).join("، ") +
             ' — لا رأي منسوبًا لهم.</p>';
         }
       });
@@ -1074,7 +1125,9 @@
         thread += '<h4>الجولة ٤: تركيب Muse وتوصيته</h4>' +
           (session.synthesis
             ? '<article class="disc-reply disc-synthesis">' + agentBodyHtml(session.synthesis) + '</article>'
-            : '<p class="disc-empty">لسه مفيش تركيب. ولّد حزمة الجولة ٤ لـ Muse، والصق تركيبه تحت.</p>');
+            : '<p class="disc-empty">' + (isCancelled
+              ? "أُلغيت الجلسة قبل تركيب Muse، فلا تركيب ولا قرار منسوب لها."
+              : "لسه مفيش تركيب. ولّد حزمة الجولة ٤ لـ Muse، والصق تركيبه تحت.") + '</p>');
       }
       thread += '</div>';
 
@@ -1121,6 +1174,9 @@
           '<button type="button" class="btn btn-ghost-light btn-small" data-disc-act="changes">عدّل</button>' +
           '<button type="button" class="btn btn-bad btn-small" data-disc-act="reject">ارفض</button>' +
           '</div></div>';
+      } else if (isCancelled) {
+        controls = '<p class="discussion-meta"><b>الجلسة ملغاة:</b> لا حزم ولا ردود ولا جولات جديدة. ' +
+          'الردود السابقة فوق هي السجل الكامل كما وصلت، ومن لم يرد لا رأي منسوبًا له.</p>';
       } else if (session.status === "approved" || session.status === "rejected") {
         controls = '<p class="discussion-meta"><b>قرار Ali:</b> ' +
           (session.status === "approved" ? "اعتمد التركيب" : "رفض التركيب") +
@@ -1288,6 +1344,27 @@
   }
 
   // ---------- حزم التسليم العامة ----------
+  function packetMemoryContext(room, seat) {
+    var selector = window.HQRoomMemoryContext;
+    if (!selector || !selector.selectRoomMemoryContext) {
+      return "ذاكرة الغرفة المعتمدة: وحدة حد السياق غير محملة في هذه الحزمة؛ لا تفترض أي ذاكرة غير مذكورة هنا.";
+    }
+    var channel = seat && (seat.id === "instinct" || seat.id === "instinct-2")
+      ? "instinct"
+      : seat && seat.id === "antigravity" ? "antigravity"
+      : seat && seat.id === "gemini" ? "gemini"
+      : seat && seat.id === "muse" ? "muse" : "packet";
+    var items = (state.roomMemory || []).filter(function (m) {
+      return room && m.roomId === room.id;
+    });
+    /* المحدد نفسه يرفض proposed/rejected؛ الفلتر هنا للنطاق فقط.
+     * لا ملخص تلقائي: اختيار/تكرار/قص معلّم داخل حد القناة فقط. */
+    return selector.selectRoomMemoryContext(items, {
+      channel: channel,
+      includeEmptyNotice: true
+    }).text;
+  }
+
   function buildPacket(room, seat, title, body, criteria, task) {
     return [
       "حزمة من مقر فريق AI — غرفة «" + (room ? room.name : "المجلس العام") + "»",
@@ -1299,6 +1376,8 @@
       room ? room.description : "",
       room && room.goal ? "الهدف: " + room.goal : "",
       room && room.rules ? "قواعد الغرفة: " + room.rules : "",
+      "",
+      packetMemoryContext(room, seat),
       "",
       "المطلوب: " + title,
       body || "(لا تفاصيل إضافية)",
@@ -1337,10 +1416,26 @@
 
   function showMessagePacket(text, seat) {
     var room = currentRoom();
+    var hint = $("messagePacketHint");
     $("messagePacketText").value = buildPacket(room, seat, "رسالة Ali في الشات", text, "");
+    hint.classList.remove("is-success", "is-error");
+    hint.textContent = "حزمة جاهزة للتسليم إلى " + seat.name + " بطريقته: " + methodLabel(seat) + ".";
     $("messagePacketBox").hidden = false;
-    $("messagePacketHint").textContent = "حزمة جاهزة للتسليم إلى " + seat.name + " بطريقته: " + methodLabel(seat) + ".";
-    $("messagePacketBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("cancelMessagePacketBtn").focus({ preventScroll: true });
+  }
+
+  // إلغاء الحزمة يخفي الدرج ويمسح نص الحزمة فقط: لا نسخ، لا إرسال،
+  // ولا مساس بمسودة Ali في الكومبوزر؛ التركيز يرجع لها كما كانت.
+  function closeMessagePacket() {
+    var box = $("messagePacketBox");
+    if (!box || box.hidden) return false;
+    box.hidden = true;
+    $("messagePacketText").value = "";
+    var hint = $("messagePacketHint");
+    hint.textContent = "";
+    hint.classList.remove("is-success", "is-error");
+    $("composerText").focus({ preventScroll: true });
+    return true;
   }
 
   // ---------- المهام ----------
@@ -1546,11 +1641,7 @@
   }
   function renderApprovalInbox() {
     var pending = state.tasks.filter(function (t) { return t.approvalStatus === "pending"; });
-    var badge = $("taskApprovalBadge");
-    if (badge) {
-      badge.hidden = pending.length === 0;
-      badge.textContent = pending.length;
-    }
+    updateTaskDecisionBadge();
     var count = $("approvalInboxCount");
     if (count) count.textContent = pending.length
       ? pending.length + " بطاقة بانتظار قرارك" : "لا بطاقات منتظرة";
@@ -1568,6 +1659,264 @@
       ? pending.map(approvalCardHtml).join("")
       : '<p class="empty">لا مهمة تنفيذ بانتظار اعتمادك دلوقتي. النقاش والاقتراح داخل المقر يمشي عادي، وأي فولدر أو فعل خارجي هيظهر هنا كبطاقة قبل الاستلام.</p>';
   }
+  function proposalById(id) {
+    return (state.taskProposals || []).filter(function (p) { return p.id === id; })[0] || null;
+  }
+  function proposalStatusLabel(status) {
+    var map = {
+      awaiting_president: "عند الرئيس / النائب",
+      president_changes_requested: "الرئيس طلب تعديلًا",
+      president_rejected: "الرئيس رفضه",
+      awaiting_ali: "مستني مراجعة Ali",
+      ali_changes_requested: "Ali طلب تعديلًا",
+      ali_rejected: "Ali رفضه",
+      approved_task_created: "اعتمد وحُوّل لمهمة"
+    };
+    return map[status] || status || "حالة غير معروفة";
+  }
+  function updateTaskDecisionBadge() {
+    var pendingTasks = state.tasks.filter(function (t) {
+      return t.approvalStatus === "pending";
+    }).length;
+    var pendingProposals = (state.taskProposals || []).filter(function (p) {
+      return p.status === "awaiting_ali";
+    }).length;
+    var total = pendingTasks + pendingProposals;
+    var badge = $("taskApprovalBadge");
+    if (badge) {
+      badge.hidden = total === 0;
+      badge.textContent = total;
+      badge.title = pendingProposals
+        ? pendingTasks + " بطاقة اعتماد مهمة و" + pendingProposals +
+          " اقتراح مرّره الرئيس ومستني مراجعتك"
+        : pendingTasks + " بطاقة اعتماد مهمة بانتظارك";
+    }
+  }
+  function proposalCheckStatusLabel(status) {
+    if (status === "pass") return "ناجح صيغيًا";
+    if (status === "fail") return "فاشل";
+    if (status === "needs_president") return "الصيغة سليمة — الحكم للرئيس";
+    return status || "غير مذكور";
+  }
+  function proposalVerdictLabel(verdict) {
+    if (verdict === "pass") return "ناجح";
+    if (verdict === "fail") return "فاشل";
+    if (verdict === "na") return "لا ينطبق — بمبرر";
+    return verdict || "غير مذكور";
+  }
+  function proposalCriteriaLabel(key, fallback) {
+    var criteria = window.HQTaskProposals && window.HQTaskProposals.CRITERIA;
+    var found = criteria && criteria.filter(function (item) {
+      return item.key === key;
+    })[0];
+    return found ? found.label : (fallback || key);
+  }
+  function proposalEvidenceHtml(proposal) {
+    if (!state.taskProposalEvidenceAvailable) {
+      return '<section class="proposal-evidence proposal-evidence-unavailable">' +
+        '<h4>سجل أدلة الاقتراح الخام</h4><p>سجل أدلة الاقتراحات غير متاح للقراءة الآن؛ ' +
+        'لا يُدّعى أن أي سرد هنا دليل خام.' +
+        (state.taskProposalEvidenceError
+          ? ' سبب القراءة: ' + esc(state.taskProposalEvidenceError) : '') +
+        '</p></section>';
+    }
+    var actionLabels = {
+      create: "إنشاء", edit: "تعديل", automated_validation: "تحقق آلي",
+      president_review: "مراجعة الرئيس/النائب", ali_decision: "قرار Ali",
+      convert: "تحويل لمهمة"
+    };
+    var events = (state.taskProposalEvidence || []).filter(function (event) {
+      return event.proposalId === proposal.id ||
+        event.attemptedProposalId === proposal.id;
+    }).slice().sort(function (a, b) {
+      return String(a.occurredAt).localeCompare(String(b.occurredAt)) ||
+        String(a.id).localeCompare(String(b.id));
+    });
+    var items = events.map(function (event) {
+      var actor = event.actorLabel || seatName(event.actorSeatId);
+      var line = [
+        fmtDate(event.occurredAt) + " القاهرة",
+        event.occurredAt ? event.occurredAt + " UTC" : "",
+        actor,
+        actionLabels[event.action] || event.action,
+        event.outcome === "rejected" ? "رفض" : "نجاح",
+        event.errorCode ? "كود " + event.errorCode : "",
+        event.decision ? "قرار " + event.decision : "",
+        event.proposalVersion ? "نسخة " + event.proposalVersion : "",
+        event.contentHash ? "بصمة " + event.contentHash.slice(0, 12) + "…" : "",
+        event.convertedTaskId ? "مهمة " + event.convertedTaskId : "",
+        event.summary || "",
+        "حدث " + event.id
+      ].filter(Boolean).join(" · ");
+      return '<li class="task-evidence-event evidence-' + esc(event.outcome || "unknown") + '">' +
+        '<span class="evidence-outcome">' +
+        esc(event.outcome === "rejected" ? "رفض" : "نجاح") + '</span><span>' +
+        esc(line) + '</span></li>';
+    }).join("");
+    return '<details class="proposal-evidence">' +
+      '<summary>سجل أدلة الاقتراح الخام (' + events.length +
+      ' حدث) — تواقيت القاهرة وUTC</summary>' +
+      (events.length
+        ? '<ol class="task-evidence-list">' + items + '</ol>'
+        : '<p class="hint">لا أحداث أدلة مقروءة لهذا الاقتراح بعد؛ غياب الحدث ليس دليل نجاح.</p>') +
+      '<p class="hint">سجل نظام داخلي append-only، لا توقيع تشفيري مستقل. ' +
+      'داخل عائلة Muse/Instinct ما زال سر الجسر مشتركًا حتى فصل الأسرار، ' +
+      'فاستقلال النائب هناك استقلال كرسي وسير عمل لا إثبات حساب كامل.</p></details>';
+  }
+  function proposalCardHtml(proposal, mode) {
+    var room = roomById(proposal.roomId);
+    var automated = (proposal.automatedChecks || []).map(function (check) {
+      return '<li class="proposal-check check-' + esc(check.status || "unknown") + '">' +
+        '<b>' + esc(proposalCriteriaLabel(check.key, check.label)) + '</b>' +
+        '<span>' + esc(proposalCheckStatusLabel(check.status)) + '</span>' +
+        '<small>' + esc(check.detail || "") + '</small></li>';
+    }).join("");
+    var presidentChecklist = (proposal.presidentChecklist || []).map(function (item) {
+      return '<li class="proposal-check verdict-' + esc(item.verdict || "unknown") + '">' +
+        '<b>' + esc(proposalCriteriaLabel(item.key, item.label)) + '</b>' +
+        '<span>' + esc(proposalVerdictLabel(item.verdict)) + '</span>' +
+        '<small>' + esc(item.note || "") + '</small></li>';
+    }).join("");
+    var gateExplanation = proposal.proposerSeatId === "muse"
+      ? "المقترح هو الرئيس Muse نفسه، فلا يمرر اقتراحه؛ مراجع البوابة نائب مستقل بالكرسي."
+      : proposal.gateReviewerSeatId !== "muse"
+        ? "مراجع البوابة نائب مستقل لأن الرئيس متعارض مع التنفيذ أو مراجعة النتيجة في هذا الاقتراح."
+        : "مراجع البوابة هو الرئيس Muse.";
+    var rows = [
+      ["المقترح", seatName(proposal.proposerSeatId)],
+      ["مراجع البوابة", seatName(proposal.gateReviewerSeatId) + " — " + gateExplanation],
+      ["المنفذ المقترح", seatName(proposal.executorSeatId)],
+      ["مراجع النتيجة المستقل", seatName(proposal.reviewerSeatId)],
+      ["نسخة الاقتراح", String(proposal.proposalVersion || 1)],
+      ["بصمة المحتوى", proposal.contentHash || "غير مذكورة"],
+      ["نوع النطاق", proposal.scopeKind === "execution"
+        ? "تنفيذ يحتاج اعتماد Ali كتاسك" : "داخلي آمن داخل المقر"],
+      ["الفولدر الدقيق", proposal.workspacePath || "لا فولدر"],
+      ["قراءة أم تعديل", workspaceAccessLabel(proposal.workspaceAccess)],
+      ["الملفات / النطاق", proposal.scopeFiles || "غير مذكورة"],
+      ["فعل خارجي", proposal.externalActionMode === "declared"
+        ? proposal.externalActions
+        : "منفي صراحة: لا إرسال ولا نشر ولا دفع ولا تغيير حساب"],
+      ["النتيجة المتوقعة", proposal.expectedResult || "غير مذكورة"],
+      ["خطة artifact", proposal.artifactPlan || "غير مذكورة"],
+      ["المخاطر", proposal.risks || "غير مذكورة"],
+      ["الصلاحيات المطلوبة", proposal.permissionsNeeded || "غير مذكورة"],
+      ["التكلفة / الوقت", (proposal.costEstimate || "؟") + " / " +
+        (proposal.timeEstimate || "؟")],
+      ["الاعتماديات", proposal.dependencies || "غير مذكورة"],
+      ["الأدلة / المصادر", proposal.evidenceSources || "غير مذكورة"],
+      ["ما لم يُثبت بعد", proposal.unknowns || "غير مذكور"],
+      ["شروط الإيقاف", proposal.stopConditions || "غير مذكورة"],
+      ["allow-always", proposal.noAllowAlwaysAck
+        ? "لا — اعتماد هذه المهمة ونطاقها ونسختها فقط" : "غير مقر صراحة"],
+      ["المهمة المحوّلة", proposal.convertedTaskId || "لا مهمة بعد؛ الاقتراح غير قابل للاستلام"]
+    ];
+    var presidentHtml = proposal.presidentDecision
+      ? '<section class="proposal-president-decision"><h4>حكم الرئيس / النائب: ' +
+        esc(proposal.presidentDecision === "pass" ? "تمرر لAli" :
+          proposal.presidentDecision === "changes" ? "طلب تعديل" : "رفض") +
+        '</h4><p>' + esc(proposal.presidentNote || "بلا ملاحظة") + '</p>' +
+        '<p class="hint">على نسخة ' + esc(proposal.presidentReviewedVersion || "؟") +
+        ' وبصمة ' + esc(proposal.presidentReviewedHash || "غير مذكورة") +
+        (proposal.presidentReviewedAt
+          ? ' في ' + esc(fmtDate(proposal.presidentReviewedAt)) : '') +
+        '. التمرير ليس اعتماد تنفيذ؛ قرار Ali وحده يحوّل الاقتراح لمهمة.</p>' +
+        (presidentChecklist
+          ? '<ol class="proposal-checklist">' + presidentChecklist + '</ol>'
+          : '<p class="hint">قائمة معايير الرئيس غير مقروءة في هذه النسخة.</p>') +
+        '</section>'
+      : '<section class="proposal-president-decision"><h4>حكم الرئيس / النائب</h4>' +
+        '<p>لسه عند ' + esc(seatName(proposal.gateReviewerSeatId)) +
+        '. لم يصل الاقتراح لقرار Ali، ولا يظهر في «مستني اعتمادك» قبل التمرير.</p></section>';
+    var aliHtml = proposal.aliDecision
+      ? '<section class="proposal-ali-decision"><h4>قرار Ali: ' +
+        esc(proposal.aliDecision === "approve" ? "اعتماد كتاسك" :
+          proposal.aliDecision === "changes" ? "طلب تعديل" : "رفض") +
+        '</h4><p>' + esc(proposal.aliNote || "بلا ملاحظة") + '</p>' +
+        '<p class="hint">على نسخة ' + esc(proposal.aliReviewedVersion || "؟") +
+        ' وبصمة ' + esc(proposal.aliReviewedHash || "غير مذكورة") +
+        (proposal.aliDecidedAt ? ' في ' + esc(fmtDate(proposal.aliDecidedAt)) : '') +
+        '.</p></section>'
+      : "";
+    var actions = mode === "ali" && proposal.status === "awaiting_ali"
+      ? '<label>ملاحظة قرارك (إلزامية لطلب التعديل أو الرفض)' +
+        '<input data-proposal-note maxlength="4000" ' +
+        'placeholder="سبب الاعتماد أو التعديل المطلوب أو الرفض بالضبط"></label>' +
+        '<div class="approval-actions proposal-actions">' +
+        '<button type="button" class="btn btn-ok btn-small" data-proposal-act="approve">اعتماد كتاسك</button>' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-proposal-act="changes">طلب تعديل</button>' +
+        '<button type="button" class="btn btn-bad btn-small" data-proposal-act="reject">رفض</button>' +
+        '</div><p class="hint">«اعتماد كتاسك» ينشئ بطاقة مهمة واحدة بنفس النطاق والنسخة، ' +
+        'وهو اعتماد المهمة الواحدة نفسه إن كان تنفيذيًا. الضغط المتكرر يرجع نفس البطاقة ولا ينشئ ثانية. ' +
+        'طلب التعديل يعيد أي نسخة معدلة لمراجعة الرئيس من جديد.</p>'
+      : mode === "president"
+        ? '<p class="hint">إشراف فقط: قرار التمرير/التعديل/الرفض يتم من كرسي الرئيس أو النائب عبر الجسر، لا من حساب Ali.</p>'
+        : "";
+    return '<article class="proposal-card" data-proposal="' + esc(proposal.id) + '">' +
+      '<div class="task-top"><h4>' + esc(proposal.title) + '</h4><span>' +
+      (room ? '<span class="room-tag">' + esc(room.name) + '</span> ' : '') +
+      '<span class="status-chip status-proposal">' +
+      esc(proposalStatusLabel(proposal.status)) + ' · نسخة ' +
+      esc(proposal.proposalVersion || 1) + '</span></span></div>' +
+      '<p><b>الهدف:</b> ' + esc(proposal.goal) + '</p>' +
+      '<p><b>لماذا الآن:</b> ' + esc(proposal.whyNow) + '</p>' +
+      '<p>' + esc(proposal.description) + '</p>' +
+      '<p class="criteria"><b>معايير القبول القابلة للقياس:</b> ' +
+      esc(proposal.acceptanceCriteria) + '</p>' +
+      '<dl class="task-scope-grid proposal-scope-grid">' + rows.map(function (row) {
+        return '<div><dt>' + esc(row[0]) + '</dt><dd>' + esc(row[1]) + '</dd></div>';
+      }).join("") + '</dl>' +
+      '<details class="proposal-automated" open><summary>التحقق الآلي — صيغ وتعـارضات فقط، لا حكم جودة</summary>' +
+      (automated
+        ? '<ol class="proposal-checklist">' + automated + '</ol>'
+        : '<p class="hint">نتيجة التحقق الآلي غير مقروءة؛ لا يُدّعى نجاحها.</p>') +
+      '</details>' + presidentHtml + aliHtml + proposalEvidenceHtml(proposal) +
+      actions + '</article>';
+  }
+  function renderProposalInboxes() {
+    var proposals = state.taskProposals || [];
+    var ali = proposals.filter(function (p) { return p.status === "awaiting_ali"; });
+    var president = proposals.filter(function (p) {
+      return p.status === "awaiting_president";
+    });
+    var history = proposals.filter(function (p) {
+      return p.status !== "awaiting_ali" && p.status !== "awaiting_president";
+    });
+    var note = $("proposalMigrationNote");
+    if (note) {
+      var unavailable = auth.mode === "supabase" &&
+        state.taskProposalsAvailable === false;
+      note.hidden = !unavailable;
+      note.textContent = unavailable
+        ? "ترحيل اقتراحات المهام غير مطبق أو غير مقروء بعد: لن تظهر اقتراحات ولن تُنشأ مهمة من اقتراح حتى تطبيق supabase/task-proposals.sql في مشروع ai-team-hq ونشر الجسر. الشات والمهام وبطاقات الاعتماد الحالية لا تتأثر." +
+          (state.taskProposalsError ? " سبب القراءة: " + state.taskProposalsError : "")
+        : "";
+    }
+    var aliCount = $("proposalAliInboxCount");
+    if (aliCount) aliCount.textContent = ali.length
+      ? ali.length + " اقتراح مرّره الرئيس ومستني قرارك" : "لا اقتراحات مستنية قرارك";
+    var presidentCount = $("proposalPresidentInboxCount");
+    if (presidentCount) presidentCount.textContent = president.length
+      ? president.length + " عند الرئيس/النائب — لا قرار لك عليها الآن"
+      : "لا اقتراحات عند الرئيس الآن";
+    var historyCount = $("proposalHistoryCount");
+    if (historyCount) historyCount.textContent = history.length
+      ? history.length + " في السجل" : "السجل فارغ";
+    var aliList = $("proposalAliInboxList");
+    if (aliList) aliList.innerHTML = ali.length
+      ? ali.map(function (p) { return proposalCardHtml(p, "ali"); }).join("")
+      : '<p class="empty">لا اقتراح عدّى بوابة الرئيس ومستني مراجعتك دلوقتي. أي اقتراح جديد يروح للرئيس/النائب الأول، ولا يظهر هنا قبل تمريره.</p>';
+    var presidentList = $("proposalPresidentInboxList");
+    if (presidentList) presidentList.innerHTML = president.length
+      ? president.map(function (p) { return proposalCardHtml(p, "president"); }).join("")
+      : '<p class="empty">لا اقتراحات بانتظار مراجعة الرئيس/النائب دلوقتي.</p>';
+    var historyList = $("proposalHistoryList");
+    if (historyList) historyList.innerHTML = history.length
+      ? history.map(function (p) { return proposalCardHtml(p, "history"); }).join("")
+      : '<p class="empty">لا طلبات تعديل أو رفض أو اقتراحات محوّلة بعد.</p>';
+    updateTaskDecisionBadge();
+  }
+
   function taskEditFormHtml(task) {
     function selected(value, current) { return value === current ? " selected" : ""; }
     return '<details class="task-edit"><summary>عدّل تعريف المهمة ونطاق الاعتماد</summary>' +
@@ -1593,7 +1942,7 @@
       '<option value="read"' + selected("read", task.workspaceAccess) + '>قراءة فقط</option>' +
       '<option value="edit"' + selected("edit", task.workspaceAccess) + '>قراءة وتعديل</option>' +
       "</select></label></div>" +
-      '<label>الملفات / النطاق بالضبط<textarea name="scopeFiles" rows="2" maxlength="2000">' +
+      '<label>الملفات / النطاق بالضبط<textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="لـAntigravity: مسار نسبي دقيق في كل سطر مثل index.html أو src/** — بلا نص حر أو أسرار">' +
       esc(task.scopeFiles || "") + "</textarea></label>" +
       '<label>أي إرسال / نشر / دفع / تغيير حساب خارجي<textarea name="externalActions" rows="2" maxlength="2000" placeholder="فارغ يعني: لا فعل خارجي">' +
       esc(task.externalActions || "") + "</textarea></label>" +
@@ -1659,7 +2008,7 @@
       var room = roomById(r.roomId);
       var decided = r.status === "معتمد" || r.status === "مرفوض";
       return '<article class="response" data-response="' + esc(r.id) + '">' +
-        '<div class="response-head"><b>' + esc(seat ? seatLabel(seat) : r.seatId) + " ← " +
+        '<div class="response-head"><b>' + (seat ? seatLabelHtml(seat) : esc(r.seatId)) + " ← " +
         esc(task ? task.title : "مهمة محذوفة") + "</b>" +
         "<span>" + (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") + respChip(r.status) + "</span></div>" +
         '<p class="meta">وصل في ' + esc(fmtDate(r.createdAt)) +
@@ -1776,6 +2125,28 @@
     $("responseSeat").innerHTML = seatOptions($("responseSeat").value, false);
   }
 
+
+  // إشعارات PWA المحلية الهادئة: لقطة مصغرة بلا أجسام رسائل ولا عناوين
+  // مهام. pwa.js يقارن باللقطة السابقة ويشعر لثلاثة أحداث فقط إن فعّلها
+  // Ali؛ أول لقطة خط أساس صامت. لا push خادمي مفعّل (انظر PWA.md).
+  function observePwa() {
+    if (!window.HQPwa || typeof window.HQPwa.observe !== "function") return;
+    window.HQPwa.observe({
+      tasks: state.tasks.map(function (t) {
+        return { id: t.id, approvalStatus: t.approvalStatus, scopeVersion: t.scopeVersion };
+      }),
+      deliveries: state.deliveries.map(function (d) {
+        return { id: d.id, messageId: d.messageId, seatId: d.seatId, status: d.status };
+      }),
+      proposals: (state.taskProposals || []).map(function (p) {
+        return { id: p.id, status: p.status, proposalVersion: p.proposalVersion };
+      }),
+      reportRequestMessageIds: state.messages.filter(function (m) {
+        return /^\[طلب تقرير\]/.test(m.body || "");
+      }).map(function (m) { return m.id; })
+    });
+  }
+
   function renderAll(scrollBottom) {
     $("modeNote").textContent = store.modeLabel;
     renderRooms();
@@ -1787,12 +2158,14 @@
     renderStats();
     renderSeats();
     renderTaskFilters();
+    renderProposalInboxes();
     renderApprovalInbox();
     renderTasks();
     renderMemory();
     renderResponses();
     renderLog();
     renderSelects();
+    observePwa();
   }
 
   function refresh(scrollBottom) {
@@ -1813,7 +2186,29 @@
               error: String((err && err.message) || err || "task evidence unavailable")
             };
           })
-        : Promise.resolve({ available: false, events: [], error: "task evidence unavailable" })
+        : Promise.resolve({ available: false, events: [], error: "task evidence unavailable" }),
+      store.listTaskProposals
+        ? store.listTaskProposals().catch(function (err) {
+            return {
+              available: false,
+              proposals: [],
+              error: String((err && err.message) || err || "task proposals unavailable")
+            };
+          })
+        : Promise.resolve({
+            available: false, proposals: [], error: "task proposals unavailable"
+          }),
+      store.listTaskProposalEvidence
+        ? store.listTaskProposalEvidence().catch(function (err) {
+            return {
+              available: false,
+              events: [],
+              error: String((err && err.message) || err || "proposal evidence unavailable")
+            };
+          })
+        : Promise.resolve({
+            available: false, events: [], error: "proposal evidence unavailable"
+          })
     ]).then(function (parts) {
       state.seats = parts[0];
       state.projects = parts[1];
@@ -1839,6 +2234,12 @@
       state.taskEvidenceAvailable = !!(parts[11] && parts[11].available);
       state.taskEvidence = (parts[11] && parts[11].events) || [];
       state.taskEvidenceError = (parts[11] && parts[11].error) || "";
+      state.taskProposalsAvailable = !!(parts[12] && parts[12].available);
+      state.taskProposals = (parts[12] && parts[12].proposals) || [];
+      state.taskProposalsError = (parts[12] && parts[12].error) || "";
+      state.taskProposalEvidenceAvailable = !!(parts[13] && parts[13].available);
+      state.taskProposalEvidence = (parts[13] && parts[13].events) || [];
+      state.taskProposalEvidenceError = (parts[13] && parts[13].error) || "";
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -1927,7 +2328,7 @@
     var before = JSON.stringify(state.deliveries);
     state.deliveries = mergeDeliveryLists(incoming || [], state.deliveries);
     if (JSON.stringify(state.deliveries) !== before) changed = true;
-    if (changed) renderMessages(false);
+    if (changed) { renderMessages(false); observePwa(); }
     return changed;
   }
   function pollLiveMessages() {
@@ -2208,18 +2609,35 @@
   });
 
   function copyText(text, hintEl, doneText) {
-    if (!text) { hintEl.textContent = "ولّد الحزمة أولًا."; return; }
-    function done() { hintEl.textContent = doneText; }
+    if (!text) {
+      hintEl.classList.remove("is-success");
+      hintEl.classList.add("is-error");
+      hintEl.textContent = "ولّد الحزمة أولًا.";
+      return;
+    }
+    function done() {
+      hintEl.classList.remove("is-error");
+      hintEl.classList.add("is-success");
+      hintEl.textContent = "✓ " + doneText;
+    }
+    function failed() {
+      hintEl.classList.remove("is-success");
+      hintEl.classList.add("is-error");
+      hintEl.textContent = "ما قدرتش أنسخ تلقائيًا؛ النص متحدد، انسخه بـ Ctrl+C.";
+    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () { done(); });
+      navigator.clipboard.writeText(text).then(done, failed);
     } else {
-      done();
+      var copied = false;
+      try { copied = document.execCommand("copy"); } catch (err) { copied = false; }
+      if (copied) done(); else failed();
     }
   }
+  $("cancelMessagePacketBtn").addEventListener("click", closeMessagePacket);
   $("copyMessagePacketBtn").addEventListener("click", function () {
     var ta = $("messagePacketText");
     ta.select();
-    copyText(ta.value, $("messagePacketHint"), "نُسخت الحزمة. سلّمها للعضو بطريقته، ورده الصقه في «الردود والاعتماد».");
+    copyText(ta.value, $("messagePacketHint"), "نُسخت الحزمة. سلّمها للعضو بطريقته.");
   });
 
   // ---------- فحص الردود ----------
@@ -2291,6 +2709,19 @@
     else dialog.removeAttribute("open");
   }
   $("addAgentBtn").addEventListener("click", function () { openAgentDialog(null); });
+  // قائمة «المزيد» في الهيدر: أفعال ثانوية فقط، وتقفل بعد اختيار أي فعل
+  // حتى لا تغطي الشات؛ الاختصارات نفسها لا تتغير.
+  var topMore = document.querySelector(".top-more");
+  if (topMore) {
+    topMore.addEventListener("click", function (e) {
+      if (e.target.closest(".top-more-menu button")) topMore.removeAttribute("open");
+    });
+    document.addEventListener("click", function (e) {
+      if (topMore.hasAttribute("open") && !topMore.contains(e.target)) {
+        topMore.removeAttribute("open");
+      }
+    });
+  }
   $("agentCancelBtn").addEventListener("click", closeAgentDialog);
   $("seatsGrid").addEventListener("click", function (e) {
     var btn = e.target.closest("[data-edit-agent]");
@@ -2373,7 +2804,7 @@
   function openDiscussionDialog() {
     $("discParticipants").innerHTML = state.seats.map(function (s) {
       return '<label class="check-label disc-check"><input type="checkbox" name="participant" value="' +
-        esc(s.id) + '" checked> <span><b>' + esc(seatLabel(s)) + '</b> <span class="hint">' +
+        esc(s.id) + '" checked> <span><b>' + seatLabelHtml(s) + '</b> <span class="hint">' +
         esc(s.role) + ' · ' + esc(s.connectionLabel) + '</span></span></label>';
     }).join("");
     $("discRedTeam").innerHTML = discussionRoleOptions("claude");
@@ -2684,7 +3115,9 @@
     if (dlg && dlg.open) dlg.close();
   });
   document.addEventListener("keydown", function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+    if (e.key === "Escape" && closeMessagePacket()) {
+      e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === "/") {
       e.preventDefault(); $("shortcutsBtn").click();
     } else if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
       e.preventDefault(); $("sidebarToggleBtn").click();
@@ -2755,34 +3188,42 @@
   });
 
   function advanceDiscussion(session, skipMissing) {
+    if (!session || session.status !== "active" || (session.currentRound || 1) > 3) {
+      return Promise.resolve(false);
+    }
     var round = session.currentRound || 1;
     var missing = missingInRound(session, round);
     if (missing.length && !skipMissing) return Promise.resolve(false);
     var skipped = (session.skipped || []).slice();
-    var chain = Promise.resolve();
+    var missingNames = "";
     if (missing.length && skipMissing) {
       skipped = skipped.filter(function (x) { return x.round !== round; });
       skipped.push({ round: round, seatIds: missing.slice(), confirmedBy: "Ali", at: new Date().toISOString() });
-      var missingNames = missing.map(function (id) {
-        var s = seatById(id); return s ? seatLabel(s) : id;
+      missingNames = missing.map(function (id) {
+        var seat = seatById(id); return seat ? seatLabel(seat) : id;
       }).join("، ");
-      chain = chain.then(function () {
-        return store.logActivity("Ali", "تخطي متأخرين في جلسة نقاش",
-          "أكد Ali صراحة تخطي " + missingNames + " في الجولة " + round +
-          " من جلسة «" + session.title + "» والانتقال للجولة التالية، دون نسبة رأي لهم.", session.roomId);
-      }).then(function () {
-        return systemMessage(session.roomId,
-          "تخطى Ali صراحة في الجولة " + round + " من جلسة «" + session.title + "»: " + missingNames +
-          ". لا رأي منسوبًا لهم في التركيب.", "جلسة نقاش · تخطي مؤكد");
-      });
     }
     var nextRound = Math.min(4, round + 1);
-    return chain.then(function () {
-      return store.updateDiscussion(session.id, {
-        currentRound: nextRound,
-        status: nextRound === 4 ? "synthesis" : "active",
-        skipped: skipped
-      });
+    // تحديث الجلسة أولًا: لو أُلغيت في تاب آخر يرفض الحارس هنا، فلا
+    // رسالة نظام ولا نشاط ولا تنبيه يخرج باسم جولة لم تُفتح فعلًا.
+    return store.updateDiscussion(session.id, {
+      currentRound: nextRound,
+      status: nextRound === 4 ? "synthesis" : "active",
+      skipped: skipped
+    }).then(function () {
+      var chain = Promise.resolve();
+      if (missing.length && skipMissing) {
+        chain = chain.then(function () {
+          return store.logActivity("Ali", "تخطي متأخرين في جلسة نقاش",
+            "أكد Ali صراحة تخطي " + missingNames + " في الجولة " + round +
+            " من جلسة «" + session.title + "» والانتقال للجولة التالية، دون نسبة رأي لهم.", session.roomId);
+        }).then(function () {
+          return systemMessage(session.roomId,
+            "تخطى Ali صراحة في الجولة " + round + " من جلسة «" + session.title + "»: " + missingNames +
+            ". لا رأي منسوبًا لهم في التركيب.", "جلسة نقاش · تخطي مؤكد");
+        });
+      }
+      return chain;
     }).then(function () {
       return systemMessage(session.roomId,
         "انتقلت جلسة «" + session.title + "» إلى الجولة " + nextRound + ": " +
@@ -2818,7 +3259,13 @@
     }).then(function () {
       return store.logActivity(seat.name, "رد في جلسة نقاش",
         "رد في الجولة " + round + " من «" + session.title + "» وسُجل باسمه ومنشنه.", session.roomId);
-    }).then(function () { return refresh(false); });
+    }).then(function () { return refresh(false); }).catch(function (err) {
+      var raw = String((err && err.message) || err || "");
+      window.alert(raw.indexOf("discussion_cancelled") !== -1
+        ? "ما اتسجلش الرد: الجلسة ملغاة، والردود السابقة بس هي المحفوظة."
+        : "ما اتسجلش الرد: " + raw);
+      return refresh(false);
+    });
   });
 
   $("discussionsList").addEventListener("click", function (e) {
@@ -2831,7 +3278,54 @@
     var packetBox = card.querySelector("[data-disc-packet]");
     var hint = card.querySelector("[data-disc-hint]");
 
+    if (act === "cancel-session") {
+      if (!discussionCanCancel(session)) return;
+      if (!window.confirm("إلغاء جلسة «" + session.title + "»؟\n" +
+          "ستتوقف الجولات القادمة، ولن تُقبل ردود أو حزم جديدة لها.\n" +
+          "الردود الموجودة ستبقى محفوظة للقراءة، ولن يُنسب رد لمن لم يرد.\n" +
+          "لا يمكن استئناف الجلسة بعد الإلغاء.")) return;
+      var cancelError = card.querySelector("[data-disc-cancel-error]");
+      btn.disabled = true;
+      btn.textContent = "جارٍ إلغاء الجلسة…";
+      if (cancelError) { cancelError.hidden = true; cancelError.textContent = ""; }
+      store.cancelDiscussion(session.id).then(function (cancelled) {
+        // لا نعرض «ملغاة» إلا بالصف الراجع من الحفظ نفسه.
+        state.discussions = (state.discussions || []).map(function (d) {
+          return d.id === cancelled.id ? cancelled : d;
+        });
+        renderDiscussions();
+        return store.logActivity("Ali", "إلغاء جلسة نقاش",
+          "ألغى Ali جلسة «" + session.title + "» عند الجولة " + (session.currentRound || 1) +
+          ". توقفت الجولات القادمة وبقيت الردود السابقة محفوظة، دون نسبة رأي لمن لم يرد.",
+          session.roomId).then(function () {
+            return systemMessage(session.roomId,
+              "ألغى Ali جلسة النقاش «" + session.title + "». توقفت الجولات القادمة، " +
+              "والردود الموجودة محفوظة في خيطها للقراءة، ولا رأي منسوب لمن لم يرد.",
+              "جلسة نقاش · ملغاة");
+          }).catch(function () {
+            // الإلغاء نفسه محفوظ ومؤكد من الصف الراجع؛ فشل سطر النشاط
+            // أو رسالة النظام لا يحوّله لفشل ولا يعيد فتح الجلسة.
+          });
+      }).then(function () { return refresh(false); }).catch(function (err) {
+        var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+        btn.disabled = false;
+        btn.textContent = "إلغاء الجلسة";
+        if (cancelError) {
+          cancelError.textContent =
+            /cancel_hq_discussion_session|PGRST202|schema cache|does not exist/i.test(raw)
+              ? "ما اتلغتش الجلسة: ترحيل إلغاء النقاش لسه ما اتطبقش في Supabase، والحالة زي ما هي."
+              : raw.indexOf("discussion_not_cancellable") !== -1
+                ? "ما اتلغتش الجلسة: حالتها منتهية أصلًا، والحالة زي ما هي."
+                : "ما اتلغتش الجلسة: " + raw + " — الحالة زي ما هي.";
+          cancelError.hidden = false;
+        }
+      });
+      return;
+    }
+    if (session.status === "cancelled") return;
+
     if (act === "packet") {
+      if (session.status !== "active" || (session.currentRound || 1) > 3) return;
       var select = card.querySelector("[data-disc-packet-seat]");
       var seat = seatById(select ? select.value : "");
       if (!seat || !packetBox) return;
@@ -2842,6 +3336,7 @@
       return;
     }
     if (act === "synthesis-packet") {
+      if (session.status !== "synthesis" && session.status !== "changes_requested") return;
       var muse = seatById("muse") || seatById((session.participantIds || [])[0]);
       if (!muse || !packetBox) return;
       packetBox.value = buildDiscussionPacket(session, muse);
@@ -2858,7 +3353,16 @@
       copyText(packetBox.value, hint, "نُسخت الحزمة. سلّمها للعضو بطريقته، ورده الصقه في خيط الجلسة باسمه.");
       return;
     }
-    if (act === "advance") { advanceDiscussion(session, false); return; }
+    if (act === "advance") {
+      advanceDiscussion(session, false).catch(function (err) {
+        var raw = String((err && err.message) || err || "");
+        window.alert(raw.indexOf("discussion_cancelled") !== -1
+          ? "ما اتفتحتش جولة جديدة: الجلسة ملغاة."
+          : "ما اتفتحتش الجولة التالية: " + raw);
+        return refresh(false);
+      });
+      return;
+    }
     if (act === "skip-advance") {
       var missing = missingInRound(session, session.currentRound || 1);
       var names = missing.map(function (id) {
@@ -2866,10 +3370,17 @@
       }).join("، ");
       if (!window.confirm("تأكيد Ali: تخطي المتأخرين في الجولة " + session.currentRound +
           " (" + names + ") والانتقال للجولة التالية؟ سيُسجل التخطي في النشاط ولن يُنسب لهم رأي.")) return;
-      advanceDiscussion(session, true);
+      advanceDiscussion(session, true).catch(function (err) {
+        var raw = String((err && err.message) || err || "");
+        window.alert(raw.indexOf("discussion_cancelled") !== -1
+          ? "ما اتفتحتش جولة جديدة: الجلسة ملغاة."
+          : "ما اتفتحتش الجولة التالية: " + raw);
+        return refresh(false);
+      });
       return;
     }
     if (act === "submit-synthesis") {
+      if (session.status !== "synthesis" && session.status !== "changes_requested") return;
       var synthesisBox = card.querySelector("[data-disc-synthesis]");
       var synthesis = synthesisBox ? synthesisBox.value.trim() : "";
       if (!synthesis) {
@@ -2886,18 +3397,32 @@
       }).then(function () {
         return store.logActivity("Muse", "تركيب جلسة نقاش",
           "قدم تركيب «" + session.title + "» وتوصيته لبوابة اعتماد Ali.", session.roomId);
-      }).then(function () { return refresh(false); });
+      }).then(function () { return refresh(false); }).catch(function (err) {
+        var raw = String((err && err.message) || err || "");
+        if (hint) hint.textContent = raw.indexOf("discussion_cancelled") !== -1
+          ? "ما اتبعتش التركيب: الجلسة ملغاة."
+          : "ما اتبعتش التركيب: " + raw;
+        return refresh(false);
+      });
       return;
     }
     if (act === "back-round3") {
+      if (session.status !== "synthesis" && session.status !== "changes_requested") return;
       store.updateDiscussion(session.id, { currentRound: 3, status: "active", decision: "" })
         .then(function () {
           return store.logActivity("Ali", "إرجاع جلسة نقاش",
             "أرجع «" + session.title + "» إلى الجولة ٣ لمزيد من الرد والتعديل قبل التركيب.", session.roomId);
-        }).then(function () { return refresh(false); });
+        }).then(function () { return refresh(false); }).catch(function (err) {
+          var raw = String((err && err.message) || err || "");
+          window.alert(raw.indexOf("discussion_cancelled") !== -1
+            ? "ما رجعتش الجلسة للجولة ٣: الجلسة ملغاة."
+            : "ما رجعتش الجلسة للجولة ٣: " + raw);
+          return refresh(false);
+        });
       return;
     }
     if (act === "approve" || act === "changes" || act === "reject") {
+      if (session.status !== "awaiting_approval") return;
       var decision = act === "approve" ? "approved" : act === "changes" ? "changes" : "rejected";
       var status = act === "approve" ? "approved" : act === "changes" ? "changes_requested" : "rejected";
       var label = act === "approve" ? "اعتمد" : act === "changes" ? "طلب تعديل" : "رفض";
@@ -2918,7 +3443,13 @@
         }).then(function () {
           return store.logActivity("Ali", "قرار في جلسة نقاش",
             label + " تركيب «" + session.title + "».", session.roomId);
-        }).then(function () { return refresh(false); });
+        }).then(function () { return refresh(false); }).catch(function (err) {
+          var raw = String((err && err.message) || err || "");
+          window.alert(raw.indexOf("discussion_cancelled") !== -1
+            ? "ما اتسجلش القرار: الجلسة ملغاة."
+            : "ما اتسجلش القرار: " + raw);
+          return refresh(false);
+        });
     }
   });
 
@@ -3029,6 +3560,35 @@
       if ($("addTaskScopeKind")) $("addTaskScopeKind").value = "internal";
       return refresh(false);
     }).catch(showAppError);
+  });
+
+  $("proposalAliInboxList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-proposal-act]");
+    if (!btn || btn.disabled) return;
+    var card = btn.closest("[data-proposal]");
+    var proposal = card && proposalById(card.getAttribute("data-proposal"));
+    if (!proposal) return;
+    var act = btn.getAttribute("data-proposal-act");
+    var noteInput = card.querySelector("[data-proposal-note]");
+    var note = noteInput ? noteInput.value.trim() : "";
+    if ((act === "changes" || act === "reject") && note.length < 10) {
+      showAppError(new Error(
+        "طلب التعديل أو الرفض يحتاج أسبابًا محددة من 10 أحرف على الأقل، حتى يعرف المقترح والرئيس ما الذي يتغير بالضبط."));
+      if (noteInput) noteInput.focus();
+      return;
+    }
+    // تعطيل كل أزرار البطاقة أثناء القرار يمنع ضغطتين متزامنتين في
+    // الواجهة، وRPC نفسها idempotent إن وصل اعتماد مكرر بأي طريق.
+    card.querySelectorAll("[data-proposal-act]").forEach(function (button) {
+      button.disabled = true;
+    });
+    store.decideTaskProposal(
+      proposal.id, act, proposal.proposalVersion, proposal.contentHash, note)
+      .then(function () { return refresh(false); })
+      .catch(function (err) {
+        showAppError(err);
+        return refresh(false);
+      });
   });
 
   $("approvalInboxList").addEventListener("click", function (e) {

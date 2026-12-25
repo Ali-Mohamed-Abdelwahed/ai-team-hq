@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="مقر فريق AI: شات جماعي يجمع كل أعضاء الفريق لكل مشاريع Ali، اكتب مرة واحدة وكل عضو يرد من تخصصه.">
 <meta name="theme-color" content="#0b0e17">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مقر الفريق">
 <title>مقر فريق AI | Agents Live Chat</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='6' width='52' height='52' rx='14' fill='%23151a2e'/%3E%3Ccircle cx='24' cy='26' r='7' fill='%23a855f7'/%3E%3Ccircle cx='42' cy='26' r='7' fill='%233b82f6'/%3E%3Crect x='16' y='40' width='32' height='6' rx='3' fill='%23ffffff'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -16,6 +22,12 @@
   // قبل رسم الصفحة: إن كان config مملوءًا يُقفل التطبيق خلف شاشة الدخول
   // حتى تتحقق الجلسة، فلا تومض أي بيانات لزائر غير مسجل.
   (function () {
+    // غياب HQ_CONFIG أصلًا يعني config.js لم يُحمَّل (دون اتصال غالبًا
+    // مع PWA): اقفل التطبيق من أول رسم، وstore.js يعرض سببًا صادقًا
+    // بدل وضع محلي تجريبي مضلل.
+    if (typeof window.HQ_CONFIG === "undefined") {
+      document.documentElement.classList.add("supabase-mode", "auth-locked");
+    }
     var c = window.HQ_CONFIG || {};
     var hasUrl = !!(c.supabaseUrl && String(c.supabaseUrl).trim());
     var hasKey = !!(c.supabaseAnonKey && String(c.supabaseAnonKey).trim());
@@ -36,12 +48,21 @@
   <div class="top-actions">
     <span class="mode-badge" id="modeBadge" hidden></span>
     <span class="user-email" id="userEmail" dir="ltr" hidden></span>
-    <button class="btn btn-ghost-light" id="changePasswordBtn" type="button" hidden>تغيير كلمة السر</button>
-    <button class="btn btn-ghost-light" id="logoutBtn" type="button" hidden>تسجيل الخروج</button>
     <button class="btn btn-ghost-light" id="searchBtn" type="button" title="بحث في رسائل كل الغرف (Ctrl+K)">بحث</button>
-    <button class="btn btn-ghost-light" id="shortcutsBtn" type="button" title="اختصارات لوحة المفاتيح (Ctrl+/)">⌨ اختصارات</button>
-    <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
+    <span class="pwa-status" id="pwaStatus" role="status" aria-live="polite" hidden></span>
+    <button class="btn btn-ghost-light" id="pwaUpdateBtn" type="button" hidden>تحديث جاهز — طبّقه</button>
+    <button class="btn btn-ghost-light" id="pwaInstallBtn" type="button" hidden>تثبيت المقر</button>
     <button class="btn btn-accent" id="addAgentBtn" type="button">+ عضو جديد</button>
+    <details class="top-more">
+      <summary class="btn btn-ghost-light" aria-label="أدوات إضافية">المزيد</summary>
+      <div class="top-more-menu">
+        <button class="btn btn-ghost-light" id="checkRepliesBtn" type="button">فحص الردود</button>
+        <button class="btn btn-ghost-light" id="shortcutsBtn" type="button" title="اختصارات لوحة المفاتيح (Ctrl+/)">⌨ اختصارات</button>
+        <button class="btn btn-ghost-light" id="pwaSettingsBtn" type="button">إشعارات هادئة</button>
+        <button class="btn btn-ghost-light" id="changePasswordBtn" type="button" hidden>تغيير كلمة السر</button>
+        <button class="btn btn-ghost-light" id="logoutBtn" type="button" hidden>تسجيل الخروج</button>
+      </div>
+    </details>
   </div>
 </header>
 
@@ -163,7 +184,7 @@
           <p id="roomDesc"></p>
         </div>
         <span class="chat-head-actions">
-          <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
+          <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
           <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
         </span>
       </div>
@@ -172,15 +193,17 @@
 
 
       <details class="discussions-panel" aria-label="جلسات النقاش والنقد المتبادل">
-        <summary class="discussions-summary"><span>جلسات النقاش والنقد المتبادل</span><span class="hint">٤ جولات منظمة · دوس للفتح</span></summary>
-        <div class="discussions-head">
-          <div>
-            <h2>جلسات النقاش والنقد المتبادل</h2>
-            <p>الفريق يتكلم مع بعض بجولات منظمة يديرها Muse: ١ اقتراحات مستقلة · ٢ نقد متبادل · ٣ رد وتعديل · ٤ تركيب وقرار عند اعتماد Ali.</p>
+        <summary class="discussions-summary"><span>جلسات النقاش والنقد المتبادل</span><span class="hint">٤ جولات منظمة</span></summary>
+        <div class="discussions-body">
+          <div class="discussions-head">
+            <div>
+              <h2>جلسات النقاش والنقد المتبادل</h2>
+              <p>الفريق يتكلم مع بعض بجولات منظمة يديرها Muse: ١ اقتراحات مستقلة · ٢ نقد متبادل · ٣ رد وتعديل · ٤ تركيب وقرار عند اعتماد Ali.</p>
+            </div>
+            <button class="btn btn-accent btn-small" id="addDiscussionBtn" type="button">+ جلسة نقاش</button>
           </div>
-          <button class="btn btn-accent btn-small" id="addDiscussionBtn" type="button">+ جلسة نقاش</button>
+          <div class="discussions-list" id="discussionsList"></div>
         </div>
-        <div class="discussions-list" id="discussionsList"></div>
       </details>
 
       <div class="messages" id="messages" aria-live="polite"></div>
@@ -202,13 +225,16 @@
             <button class="btn btn-send" type="submit" aria-label="إرسال الرسالة">إرسال ➤</button>
           </div>
         </form>
-        <div class="packet-box" id="messagePacketBox" hidden>
-          <label>حزمة التسليم الجاهزة
-            <textarea id="messagePacketText" rows="10" readonly></textarea>
-          </label>
-          <div class="form-row">
+        <div class="packet-box" id="messagePacketBox" role="dialog" aria-modal="false" aria-labelledby="messagePacketTitle" hidden>
+          <div class="packet-box-head">
+            <strong id="messagePacketTitle">حزمة التسليم الجاهزة</strong>
+            <button class="btn btn-ghost-light btn-small packet-cancel" id="cancelMessagePacketBtn" type="button">إلغاء الحزمة ✕</button>
+          </div>
+          <label class="sr-only" for="messagePacketText">نص حزمة التسليم الجاهزة</label>
+          <textarea id="messagePacketText" rows="10" readonly></textarea>
+          <div class="packet-box-actions">
             <button class="btn btn-ghost-light btn-small" id="copyMessagePacketBtn" type="button">نسخ الحزمة</button>
-            <span class="hint" id="messagePacketHint" role="status"></span>
+            <span class="hint" id="messagePacketHint" role="status" aria-live="polite"></span>
           </div>
         </div>
       </div>
@@ -230,6 +256,34 @@
       <h2>المهام</h2>
       <p>مهام كل غرفة لوحدها. النقاش والبحث والاقتراح داخل المقر مهمة داخلية آمنة بلا اعتماد. أي فولدر أو قراءة/تعديل ملفات أو إرسال/نشر/دفع/تغيير حساب خارجي مهمة تنفيذ: بطاقة واحدة بنطاقها الدقيق واعتماد Ali مرة واحدة قبل الاستلام، ولا allow-always.</p>
     </div>
+
+    <section class="proposal-inbox proposal-ali-inbox" aria-labelledby="proposalAliInboxTitle">
+      <div class="approval-inbox-head">
+        <h3 id="proposalAliInboxTitle">اقتراحات مستنية مراجعتك</h3>
+        <span class="hint" id="proposalAliInboxCount"></span>
+      </div>
+      <p class="hint">لا يصل هنا إلا اقتراح عدّى التحقق الآلي ومرّره الرئيس Muse أو نائب بوابة مستقل بقائمة معايير كاملة على نسخته وبصمته الدقيقتين. «اعتماد كتاسك» هو اعتماد المهمة الواحدة نفسه إن كان النطاق تنفيذيًا، ويحوّل الاقتراح إلى بطاقة واحدة بنفس النطاق؛ لا خطوة اعتماد مكررة ولا allow-always. راجع أيضًا «ما لم يُثبت بعد» قبل القرار.</p>
+      <p class="task-migration-note" id="proposalMigrationNote" role="status" hidden></p>
+      <div class="proposal-list" id="proposalAliInboxList"></div>
+    </section>
+
+    <section class="proposal-inbox proposal-president-inbox" aria-labelledby="proposalPresidentInboxTitle">
+      <div class="approval-inbox-head">
+        <h3 id="proposalPresidentInboxTitle">عند الرئيس / نائب البوابة — إشراف فقط</h3>
+        <span class="hint" id="proposalPresidentInboxCount"></span>
+      </div>
+      <p class="hint">هذه الاقتراحات لم تصل لقرارك بعد وليست في «مستني اعتمادك». الرئيس Muse يقرر من كرسي الجسر، وإن كان هو المقترح أو تعارض مع المنفذ/مراجع النتيجة فالنائب المستقل المعيّن هو من يقرر؛ لا أزرار تمرير هنا حتى لا ينتحل Ali قرار الرئيس. التمرير ليس اعتماد تنفيذ.</p>
+      <div class="proposal-list" id="proposalPresidentInboxList"></div>
+    </section>
+
+    <section class="proposal-inbox proposal-history" aria-labelledby="proposalHistoryTitle">
+      <div class="approval-inbox-head">
+        <h3 id="proposalHistoryTitle">سجل الاقتراحات</h3>
+        <span class="hint" id="proposalHistoryCount"></span>
+      </div>
+      <p class="hint">طلبات التعديل والرفض والاقتراحات المحوّلة لمهمة، بأسباب الرئيس وAli وسجل الأدلة الخام. تعديل المقترح بعد أي تمرير يرفع النسخة ويبطل التمرير ويعيده للرئيس.</p>
+      <div class="proposal-list" id="proposalHistoryList"></div>
+    </section>
 
     <section class="approval-inbox" aria-labelledby="approvalInboxTitle">
       <div class="approval-inbox-head">
@@ -279,7 +333,7 @@
           </label>
         </div>
         <label>الملفات / النطاق بالضبط
-          <textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="أسماء الملفات أو حدود العمل المسموحة، وما هو خارج النطاق"></textarea>
+          <textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="لـAntigravity: مسار نسبي دقيق في كل سطر مثل index.html أو src/** — بلا نص حر أو أسرار. لغيره: حدود العمل المسموحة بالضبط"></textarea>
         </label>
         <label>أي إرسال / نشر / دفع / تغيير حساب خارجي
           <textarea name="externalActions" rows="2" maxlength="2000" placeholder="اكتب الفعل الخارجي الدقيق والمستلم/الوجهة إن وجد، أو اتركه فارغًا ليعني: لا فعل خارجي"></textarea>
@@ -415,6 +469,33 @@
   <p id="footerNote">مقر فريق AI · ويب منفصل يملكه Ali</p>
 </footer>
 
+
+
+<!-- PWA: تثبيت وإشعارات محلية هادئة لأحداث محددة، ونوع الاقتراحات اختياري مطفأ افتراضيًا -->
+<dialog id="pwaDialog" aria-labelledby="pwaDialogTitle">
+  <h2 id="pwaDialogTitle">تثبيت المقر والإشعارات الهادئة</h2>
+  <p class="hint">المقر قابل للتثبيت كتطبيق على الهاتف وسطح المكتب. القشرة الثابتة بس هي اللي تتخزن على الجهاز؛ الرسائل والمهام وبيانات Supabase والتوكنات لا تدخل كاش الجهاز أبدًا.</p>
+  <p class="hint" id="pwaIosHint" hidden>على iPhone/iPad: من Safari دوس زر المشاركة ثم «إضافة إلى الشاشة الرئيسية». الإشعارات المحلية هناك محدودة بدعم النظام، والشارات داخل المقر هي الأساس.</p>
+  <label class="check-label"><input type="checkbox" id="pwaNotifyEnabled"> تفعيل الإشعارات المحلية (يطلب إذن المتصفح)</label>
+  <fieldset class="pwa-types">
+    <legend>الأنواع المسموحة بس</legend>
+    <label class="check-label"><input type="checkbox" id="pwaType-approval"> اعتماد مطلوب منك</label>
+    <label class="check-label"><input type="checkbox" id="pwaType-report-ready"> تقرير طلبته جاهز</label>
+    <label class="check-label"><input type="checkbox" id="pwaType-delivery-failed"> فشل تسليم لعضو</label>
+    <label class="check-label"><input type="checkbox" id="pwaType-proposal-awaiting"> اقتراح مهمة مستني مراجعتي (اختياري)</label>
+  </fieldset>
+  <label class="check-label"><input type="checkbox" id="pwaQuietEnabled"> ساعات هدوء</label>
+  <div class="form-row">
+    <label>من <input type="time" id="pwaQuietStart" value="23:00"></label>
+    <label>إلى <input type="time" id="pwaQuietEnd" value="07:00"></label>
+  </div>
+  <p class="hint" id="pwaNotifyNote" role="status"></p>
+  <div class="dialog-actions">
+    <button class="btn btn-ghost-light" type="button" id="pwaMuteBtn">كتم ٨ ساعات</button>
+    <button class="btn btn-ghost-light" type="button" id="pwaCancelBtn">إلغاء الإشعارات</button>
+    <button class="btn btn-accent" type="button" id="pwaCloseBtn">تمام</button>
+  </div>
+</dialog>
 
 <!-- طلب تقرير يدوي عن المحادثة السابقة: لا ملخص تلقائي أبدًا -->
 <dialog id="reportDialog" aria-labelledby="reportDialogTitle">
@@ -625,6 +706,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="task-workflow.js"></script>
 <script src="task-evidence.js"></script>
+<script src="room-memory-context.js"></script>
+<script src="task-proposals.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->
@@ -632,6 +715,7 @@
 <script src="vendor/dompurify-3.5.2.min.js"></script>
 <script src="markdown.js"></script>
 <script src="search.js"></script>
+<script src="pwa.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -14,6 +14,8 @@
 //   الجداول المقابلة في supabase/schema.sql:
 //   seats / projects / messages / tasks / responses / decisions / activity_log
 //   task_evidence_events (أدلة claim/submit/review الخام بالتواقيت)
+//   task_proposals / task_proposal_evidence_events (اقتراح عضو ببوابة
+//   رئيس قبل Ali؛ الاقتراح ليس مهمة ولا يظهر عند Ali قبل التمرير)
 //   discussion_sessions / discussion_replies (جلسات النقاش والنقد المتبادل)
 //
 // كل الدوال async (ترجع Promise) حتى لا يتغير كود الواجهة عند التبديل.
@@ -256,6 +258,8 @@
       responses: [],
       decisions: [],
       taskEvidence: [],
+      taskProposals: [],
+      taskProposalEvidence: [],
       discussions: [],
       discussionReplies: [],
       roomMemory: [],
@@ -357,6 +361,10 @@
     if (Array.isArray(old.decisions)) fresh.decisions = old.decisions;
     if (Array.isArray(old.activity) && old.activity.length) fresh.activity = old.activity;
     if (Array.isArray(old.taskEvidence)) fresh.taskEvidence = old.taskEvidence;
+    if (Array.isArray(old.taskProposals)) fresh.taskProposals = old.taskProposals;
+    if (Array.isArray(old.taskProposalEvidence)) {
+      fresh.taskProposalEvidence = old.taskProposalEvidence;
+    }
     return fresh;
   }
 
@@ -370,6 +378,8 @@
           if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
           if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
           if (!Array.isArray(db.taskEvidence)) db.taskEvidence = [];
+          if (!Array.isArray(db.taskProposals)) db.taskProposals = [];
+          if (!Array.isArray(db.taskProposalEvidence)) db.taskProposalEvidence = [];
           migrateInstinctSeats(db);
           if (db.__instinctMigrationChanged) {
             delete db.__instinctMigrationChanged;
@@ -418,6 +428,38 @@
     };
     db.taskEvidence.push(event);
     return event;
+  }
+
+  function appendLocalProposalEvidence(db, proposal, attemptedId, action,
+      outcome, errorCode, extra) {
+    if (!Array.isArray(db.taskProposalEvidence)) db.taskProposalEvidence = [];
+    extra = extra || {};
+    var event = {
+      id: uid("proposal-evidence"),
+      proposalId: proposal ? proposal.id : "",
+      attemptedProposalId: attemptedId || (proposal ? proposal.id : ""),
+      roomId: proposal ? proposal.roomId : "",
+      actorSeatId: extra.actorSeatId || "",
+      actorLabel: extra.actorLabel || "Ali",
+      action: action,
+      outcome: outcome,
+      errorCode: outcome === "success" ? "" : (errorCode || "rejected"),
+      decision: extra.decision || "",
+      proposalVersion: extra.proposalVersion == null
+        ? (proposal ? proposal.proposalVersion : null) : extra.proposalVersion,
+      contentHash: extra.contentHash || (proposal ? proposal.contentHash : "") || "",
+      convertedTaskId: extra.convertedTaskId ||
+        (proposal ? proposal.convertedTaskId : "") || "",
+      summary: extra.summary || "",
+      occurredAt: new Date().toISOString()
+    };
+    db.taskProposalEvidence.push(event);
+    return event;
+  }
+  function proposalStoreError(code, message) {
+    var err = new Error(message || code);
+    err.code = code;
+    return err;
   }
 
   var LocalStore = {
@@ -551,6 +593,166 @@
       saveLocal(db);
       return Promise.resolve(db.tasks[index]);
     },
+    listTaskProposals: function () {
+      var proposals = (loadLocal().taskProposals || []).slice().sort(function (a, b) {
+        return String(b.createdAt).localeCompare(String(a.createdAt)) ||
+          String(b.id).localeCompare(String(a.id));
+      });
+      return Promise.resolve({ available: true, proposals: proposals });
+    },
+    listTaskProposalEvidence: function () {
+      var events = (loadLocal().taskProposalEvidence || []).slice().sort(function (a, b) {
+        return String(a.occurredAt).localeCompare(String(b.occurredAt)) ||
+          String(a.id).localeCompare(String(b.id));
+      });
+      return Promise.resolve({ available: true, events: events });
+    },
+    decideTaskProposal: function (id, decision, expectedVersion, expectedHash, note) {
+      var db = loadLocal();
+      if (!Array.isArray(db.taskProposals)) db.taskProposals = [];
+      if (!Array.isArray(db.taskProposalEvidence)) db.taskProposalEvidence = [];
+      var proposal = db.taskProposals.filter(function (x) { return x.id === id; })[0];
+      function reject(code, message) {
+        appendLocalProposalEvidence(db, proposal || null, id, "ali_decision",
+          "rejected", code, {
+            decision: decision,
+            proposalVersion: expectedVersion,
+            contentHash: expectedHash || "",
+            summary: "قرار Ali على الاقتراح رُفض محليًا بالكود " + code +
+              "؛ لم تُنشأ مهمة."
+          });
+        saveLocal(db);
+        return Promise.reject(proposalStoreError(code, message));
+      }
+      if (!proposal) return reject("proposal_not_found", "الاقتراح غير موجود.");
+      if (proposal.status === "approved_task_created" && decision === "approve" &&
+          Number(expectedVersion) === proposal.proposalVersion &&
+          expectedHash === proposal.contentHash && proposal.convertedTaskId) {
+        appendLocalProposalEvidence(db, proposal, id, "ali_decision",
+          "success", "", {
+            decision: "approve",
+            summary: "إعادة اعتماد Ali على نفس النسخة والبصمة؛ أُعيدت المهمة الموجودة ولم تُنشأ ثانية."
+          });
+        appendLocalProposalEvidence(db, proposal, id, "convert",
+          "success", "", {
+            decision: "approve",
+            summary: "تحويل idempotent محلي: نفس بطاقة المهمة السابقة."
+          });
+        saveLocal(db);
+        return Promise.resolve(proposal);
+      }
+      if (proposal.status !== "awaiting_ali") {
+        return reject("proposal_not_awaiting_ali",
+          "الاقتراح لم يمرره الرئيس/النائب بعد، فلا قرار لAli عليه الآن.");
+      }
+      if (proposal.presidentDecision !== "pass" ||
+          proposal.presidentReviewedVersion !== proposal.proposalVersion ||
+          proposal.presidentReviewedHash !== proposal.contentHash) {
+        return reject("proposal_president_pass_mismatch",
+          "تمرير الرئيس لا يطابق نسخة الاقتراح وبصمته الحاليتين.");
+      }
+      if (Number(expectedVersion) !== proposal.proposalVersion ||
+          expectedHash !== proposal.contentHash) {
+        return reject("proposal_version_mismatch",
+          "الاقتراح تغيّر بعد عرضه؛ راجع النسخة والبصمة الحاليتين.");
+      }
+      if (["approve", "changes", "reject"].indexOf(decision) === -1) {
+        return reject("proposal_ali_decision_invalid", "قرار Ali غير معروف.");
+      }
+      if ((decision === "changes" || decision === "reject") &&
+          String(note || "").trim().length < 10) {
+        return reject("proposal_decision_note_required",
+          "طلب التعديل أو الرفض يحتاج أسبابًا محددة من 10 أحرف على الأقل.");
+      }
+      var now = new Date().toISOString();
+      proposal.aliDecision = decision;
+      proposal.aliNote = String(note || "").trim();
+      proposal.aliReviewedVersion = proposal.proposalVersion;
+      proposal.aliReviewedHash = proposal.contentHash;
+      proposal.aliDecidedAt = now;
+      proposal.updatedAt = now;
+      if (decision !== "approve") {
+        proposal.status = decision === "changes"
+          ? "ali_changes_requested" : "ali_rejected";
+        appendLocalProposalEvidence(db, proposal, id, "ali_decision",
+          "success", "", {
+            decision: decision,
+            summary: decision === "changes"
+              ? "Ali طلب تعديل الاقتراح بأسباب مسجلة؛ لم تُنشأ مهمة وأي تعديل يعيد مراجعة الرئيس."
+              : "Ali رفض الاقتراح بأسباب مسجلة؛ لم تُنشأ مهمة."
+          });
+        saveLocal(db);
+        return Promise.resolve(proposal);
+      }
+      var task = db.tasks.filter(function (x) {
+        return x.sourceProposalId === proposal.id;
+      })[0];
+      if (!task) {
+        task = {
+          id: uid("task"),
+          roomId: proposal.roomId,
+          title: proposal.title,
+          description: [
+            "الهدف: " + proposal.goal,
+            "لماذا الآن: " + proposal.whyNow,
+            proposal.description,
+            "خطة artifact: " + proposal.artifactPlan,
+            "المخاطر: " + proposal.risks,
+            "الصلاحيات المطلوبة: " + proposal.permissionsNeeded,
+            "التكلفة: " + proposal.costEstimate +
+              " — الوقت: " + proposal.timeEstimate,
+            "الاعتماديات: " + proposal.dependencies,
+            "الأدلة/المصادر: " + proposal.evidenceSources,
+            "ما لم يُثبت بعد: " + proposal.unknowns,
+            "شروط الإيقاف: " + proposal.stopConditions
+          ].join("\n\n"),
+          criteria: proposal.acceptanceCriteria,
+          status: "مسندة",
+          assignee: proposal.executorSeatId,
+          scopeKind: proposal.scopeKind,
+          workspacePath: proposal.workspacePath || "",
+          workspaceAccess: proposal.workspaceAccess || "none",
+          scopeFiles: proposal.scopeFiles || "",
+          externalActions: proposal.externalActions || "",
+          expectedResult: proposal.expectedResult,
+          reviewerSeatId: proposal.reviewerSeatId,
+          scopeVersion: 1,
+          approvalStatus: proposal.scopeKind === "execution"
+            ? "approved" : "not_required",
+          approvedScopeVersion: proposal.scopeKind === "execution" ? 1 : null,
+          approvalNote: "اعتماد Ali لاقتراح " + proposal.id +
+            " نسخة " + proposal.proposalVersion +
+            " بصمة " + proposal.contentHash +
+            " بعد تمرير مراجع البوابة " + proposal.gateReviewerSeatId +
+            ". اعتماد هذه المهمة ونطاقها ونسختها فقط؛ لا allow-always.",
+          approvalDecidedAt: now,
+          sourceProposalId: proposal.id,
+          claimedBySeatId: "", claimVersion: 0, claimedAt: null,
+          claimExpiresAt: null, artifactRef: "", artifactVersion: "",
+          artifactSubmittedBySeatId: "", artifactSubmittedAt: null,
+          resultSummary: "", reviewStatus: "not_started",
+          reviewedArtifactRef: "", reviewedArtifactVersion: "",
+          reviewedBySeatId: "", reviewNote: "", reviewedAt: null,
+          createdAt: now, updatedAt: now
+        };
+        db.tasks.unshift(task);
+      }
+      proposal.status = "approved_task_created";
+      proposal.convertedTaskId = task.id;
+      proposal.convertedAt = proposal.convertedAt || now;
+      appendLocalProposalEvidence(db, proposal, id, "ali_decision",
+        "success", "", {
+          decision: "approve", convertedTaskId: task.id,
+          summary: "Ali اعتمد الاقتراح كتاسك؛ هذا اعتماد المهمة الواحدة نفسه بلا خطوة مكررة."
+        });
+      appendLocalProposalEvidence(db, proposal, id, "convert",
+        "success", "", {
+          decision: "approve", convertedTaskId: task.id,
+          summary: "حُوّل الاقتراح محليًا إلى بطاقة مهمة واحدة بنفس النطاق؛ إعادة الاعتماد ترجع نفس البطاقة."
+        });
+      saveLocal(db);
+      return Promise.resolve(proposal);
+    },
     claimTask: function (id, seatId, leaseSeconds) {
       var db = loadLocal();
       var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
@@ -673,16 +875,52 @@
     updateDiscussion: function (id, patch) {
       var db = loadLocal();
       var d = (db.discussions || []).filter(function (x) { return x.id === id; })[0];
-      if (d) {
-        Object.assign(d, patch);
-        d.updatedAt = new Date().toISOString();
-        saveLocal(db);
+      if (!d) return Promise.resolve(null);
+      if (d.status === "cancelled") {
+        var changesCancelled = ("status" in patch && patch.status !== "cancelled") ||
+          ("currentRound" in patch && patch.currentRound !== d.currentRound) ||
+          ("skipped" in patch && JSON.stringify(patch.skipped || []) !== JSON.stringify(d.skipped || [])) ||
+          ("synthesis" in patch && patch.synthesis !== d.synthesis) ||
+          ("decision" in patch && patch.decision !== d.decision) ||
+          ("decisionNote" in patch && patch.decisionNote !== d.decisionNote);
+        if (changesCancelled) return Promise.reject(new Error("discussion_cancelled"));
+        return Promise.resolve(d);
       }
-      return Promise.resolve(d || null);
+      if (patch.status === "cancelled" &&
+          (d.status === "approved" || d.status === "rejected")) {
+        return Promise.reject(new Error("discussion_not_cancellable"));
+      }
+      Object.assign(d, patch);
+      if (d.status === "cancelled") d.cancelledAt = d.cancelledAt || new Date().toISOString();
+      else if ("status" in patch) d.cancelledAt = null;
+      d.updatedAt = new Date().toISOString();
+      saveLocal(db);
+      return Promise.resolve(d);
+    },
+    cancelDiscussion: function (id) {
+      var db = loadLocal();
+      var d = (db.discussions || []).filter(function (x) { return x.id === id; })[0];
+      if (!d) return Promise.reject(new Error("discussion_not_found"));
+      if (d.status === "cancelled") return Promise.resolve(d);
+      if (d.status === "approved" || d.status === "rejected") {
+        return Promise.reject(new Error("discussion_not_cancellable"));
+      }
+      d.status = "cancelled";
+      d.cancelledAt = d.cancelledAt || new Date().toISOString();
+      d.updatedAt = new Date().toISOString();
+      saveLocal(db);
+      return Promise.resolve(d);
     },
     listDiscussionReplies: function () { return Promise.resolve(loadLocal().discussionReplies || []); },
     createDiscussionReply: function (reply) {
       var db = loadLocal();
+      var session = (db.discussions || []).filter(function (x) {
+        return x.id === reply.sessionId;
+      })[0];
+      if (!session) return Promise.reject(new Error("discussion_not_found"));
+      if (session.status === "cancelled") {
+        return Promise.reject(new Error("discussion_cancelled"));
+      }
       if (!Array.isArray(db.discussionReplies)) db.discussionReplies = [];
       var existing = db.discussionReplies.filter(function (r) {
         return r.sessionId === reply.sessionId && r.round === reply.round && r.seatId === reply.seatId;
@@ -927,6 +1165,85 @@
       var raw = String((err && (err.message || err.details || err.hint)) || err || "");
       return /task_evidence_events|record_hq_task_evidence|PGRST202|42P01|42703|does not exist|schema cache/i.test(raw);
     }
+    function proposalFromRow(r) {
+      return {
+        id: r.id,
+        clientRequestId: r.client_request_id || "",
+        roomId: r.project_id,
+        proposerSeatId: r.proposer_seat_id,
+        title: r.title || "",
+        goal: r.goal || "",
+        whyNow: r.why_now || "",
+        description: r.description || "",
+        acceptanceCriteria: r.acceptance_criteria || "",
+        scopeKind: r.scope_kind || "internal",
+        workspacePath: r.workspace_path || "",
+        workspaceAccess: r.workspace_access || "none",
+        scopeFiles: r.scope_files || "",
+        externalActionMode: r.external_action_mode || "none",
+        externalActions: r.external_actions || "",
+        expectedResult: r.expected_result || "",
+        artifactPlan: r.artifact_plan || "",
+        executorSeatId: r.executor_seat_id || "",
+        reviewerSeatId: r.reviewer_seat_id || "",
+        gateReviewerSeatId: r.gate_reviewer_seat_id || "",
+        risks: r.risks || "",
+        permissionsNeeded: r.permissions_needed || "",
+        costEstimate: r.cost_estimate || "",
+        timeEstimate: r.time_estimate || "",
+        dependencies: r.dependencies || "",
+        evidenceSources: r.evidence_sources || "",
+        unknowns: r.unknowns || "",
+        stopConditions: r.stop_conditions || "",
+        noAllowAlwaysAck: !!r.no_allow_always_ack,
+        status: r.status || "awaiting_president",
+        proposalVersion: r.proposal_version || 1,
+        contentHash: r.content_hash || "",
+        duplicateFingerprint: r.duplicate_fingerprint || "",
+        automatedChecks: Array.isArray(r.automated_checks) ? r.automated_checks : [],
+        presidentDecision: r.president_decision || "",
+        presidentChecklist: Array.isArray(r.president_checklist)
+          ? r.president_checklist : [],
+        presidentNote: r.president_note || "",
+        presidentReviewedVersion: r.president_reviewed_version == null
+          ? null : r.president_reviewed_version,
+        presidentReviewedHash: r.president_reviewed_hash || "",
+        presidentReviewedAt: r.president_reviewed_at || null,
+        aliDecision: r.ali_decision || "",
+        aliNote: r.ali_note || "",
+        aliReviewedVersion: r.ali_reviewed_version == null
+          ? null : r.ali_reviewed_version,
+        aliReviewedHash: r.ali_reviewed_hash || "",
+        aliDecidedAt: r.ali_decided_at || null,
+        convertedTaskId: r.converted_task_id || "",
+        convertedAt: r.converted_at || null,
+        createdAt: r.created_at || "",
+        updatedAt: r.updated_at || ""
+      };
+    }
+    function proposalEvidenceFromRow(r) {
+      return {
+        id: r.id,
+        proposalId: r.proposal_id || "",
+        attemptedProposalId: r.attempted_proposal_id || r.proposal_id || "",
+        roomId: r.project_id || "",
+        actorSeatId: r.actor_seat_id || "",
+        actorLabel: r.actor_label || "",
+        action: r.action || "",
+        outcome: r.outcome || "",
+        errorCode: r.error_code || "",
+        decision: r.decision || "",
+        proposalVersion: r.proposal_version == null ? null : r.proposal_version,
+        contentHash: r.content_hash || "",
+        convertedTaskId: r.converted_task_id || "",
+        summary: r.summary || "",
+        occurredAt: r.occurred_at || ""
+      };
+    }
+    function isMissingTaskProposalMigration(err) {
+      var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+      return /task_proposals|task_proposal_evidence_events|decide_hq_task_proposal|record_hq_task_proposal|PGRST202|42P01|42703|does not exist|schema cache/i.test(raw);
+    }
     function discussionFromRow(r) {
       return {
         id: r.id, roomId: r.project_id, title: r.title, question: r.question || "",
@@ -939,6 +1256,7 @@
         status: r.status, skipped: r.skipped || [],
         synthesis: r.synthesis || "", decision: r.decision || "",
         decisionNote: r.decision_note || "",
+        cancelledAt: r.cancelled_at || null,
         createdAt: r.created_at, updatedAt: r.updated_at
       };
     }
@@ -1116,6 +1434,84 @@
               error: String((err && err.message) || err || "task evidence unavailable")
             };
           });
+      },
+      listTaskProposals: function () {
+        return rows(client.from("task_proposals").select("*")
+          .order("created_at", { ascending: false })
+          .limit(200)).then(function (rs) {
+            return { available: true, proposals: rs.map(proposalFromRow) };
+          }).catch(function (err) {
+            if (isMissingTaskProposalMigration(err)) {
+              return { available: false, proposals: [] };
+            }
+            return {
+              available: false, proposals: [],
+              error: String((err && err.message) || err || "task proposals unavailable")
+            };
+          });
+      },
+      listTaskProposalEvidence: function () {
+        return rows(client.from("task_proposal_evidence_events").select("*")
+          .order("occurred_at", { ascending: true })
+          .order("id", { ascending: true })
+          .limit(2000)).then(function (rs) {
+            return { available: true, events: rs.map(proposalEvidenceFromRow) };
+          }).catch(function (err) {
+            if (isMissingTaskProposalMigration(err)) {
+              return { available: false, events: [] };
+            }
+            return {
+              available: false, events: [],
+              error: String((err && err.message) || err || "proposal evidence unavailable")
+            };
+          });
+      },
+      decideTaskProposal: function (id, decision, expectedVersion, expectedHash, note) {
+        if (!client || typeof client.rpc !== "function") {
+          return Promise.reject(new Error("RPC قرار الاقتراح غير متاحة في عميل Supabase."));
+        }
+        return client.rpc("decide_hq_task_proposal", {
+          p_proposal_id: id,
+          p_decision: decision,
+          p_expected_version: expectedVersion,
+          p_expected_hash: expectedHash,
+          p_note: note || ""
+        }).then(function (res) {
+          if (res.error) throw res.error;
+          var row = Array.isArray(res.data) ? res.data[0] : res.data;
+          if (!row) throw new Error("لم ترجع RPC قرار الاقتراح أي صف.");
+          return proposalFromRow(row);
+        }).catch(function (err) {
+          if (isMissingTaskProposalMigration(err)) {
+            throw new Error("ترحيل اقتراحات المهام غير مطبق بعد، فلم يُسجل قرار ولم تُنشأ مهمة. طبّق supabase/task-proposals.sql في مشروع ai-team-hq أولًا.");
+          }
+          var raw = String((err && (err.message || err.details)) || err || "");
+          var codes = ["proposal_not_awaiting_ali", "proposal_version_mismatch",
+            "proposal_president_pass_mismatch", "proposal_decision_note_required",
+            "proposal_already_converted", "proposal_not_found"];
+          var code = codes.filter(function (candidate) {
+            return raw.indexOf(candidate) !== -1;
+          })[0] || "";
+          if (!code) throw err;
+          // قرار مرفوض يرتد مع معاملة RPC، فيُسجل بنداء مقيد منفصل.
+          // فشل التسجيل لا يحوّل الرفض لنجاح ويظهر في الخطأ صراحة.
+          return client.rpc("record_hq_task_proposal_ali_attempt", {
+            p_proposal_id: id,
+            p_decision: decision,
+            p_error_code: code,
+            p_expected_version: expectedVersion,
+            p_expected_hash: expectedHash || ""
+          }).then(function (recordRes) {
+            var failure = proposalStoreError(code,
+              "قرار Ali على الاقتراح رُفض خادميًا بالكود " + code +
+              "؛ لم تُنشأ مهمة.");
+            failure.evidenceLogged = !recordRes.error;
+            if (recordRes.error) {
+              failure.evidenceWarning = "evidence_log_failed";
+            }
+            throw failure;
+          });
+        });
       },
       listTasks: function () {
         return rows(client.from("tasks").select("*")
@@ -1308,8 +1704,16 @@
         Object.keys(map).forEach(function (key) {
           if (key in patch) row[map[key]] = full[map[key]];
         });
+        if ("cancelledAt" in patch) row.cancelled_at = patch.cancelledAt || null;
         return one(client.from("discussion_sessions").update(row).eq("id", id).select())
           .then(discussionFromRow);
+      },
+      cancelDiscussion: function (id) {
+        // RPC ذرية بقفل صف: إلغاء مكرر يرجع الصف نفسه، وفشل الترحيل
+        // الغائب يظهر خطأ ولا تتحول الواجهة لملغاة بالادعاء.
+        return one(client.rpc("cancel_hq_discussion_session", {
+          p_session_id: id
+        })).then(discussionFromRow);
       },
       listDiscussionReplies: function () {
         return rows(client.from("discussion_replies").select("*")
@@ -1413,10 +1817,11 @@
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
       "createProject", "listMessages", "createMessage", "listTasks", "createTask",
       "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
-      "listTaskEvidence", "decideTaskApproval",
+      "listTaskEvidence", "decideTaskApproval", "listTaskProposals",
+      "listTaskProposalEvidence", "decideTaskProposal",
       "claimTask", "submitTaskArtifact", "reviewTask", "listResponses", "createResponse", "updateResponse",
       "listDecisions", "createDecision", "listActivity", "logActivity",
-      "listDiscussions", "createDiscussion", "updateDiscussion",
+      "listDiscussions", "createDiscussion", "updateDiscussion", "cancelDiscussion",
       "listDiscussionReplies", "createDiscussionReply", "subscribeMessages",
       "listRoomMemory", "addRoomMemory", "updateRoomMemoryStatus",
       "deleteRoomMemory", "subscribeRoomMemory",
@@ -1428,13 +1833,24 @@
     return store;
   }
 
+  // config.js لا يُخزَّن في كاش PWA أبدًا (فيه المفتاح العام)، ففتح
+  // التطبيق المثبت دون اتصال يجعل تحميله يفشل ويبقى HQ_CONFIG غير
+  // معرّف أصلًا. هذا يختلف عن config فارغ عمدًا للوضع المحلي التجريبي
+  // (الملف يُحمَّل ويعرّف HQ_CONFIG بقيم فارغة): الغياب الكلي يعني
+  // «غير متاح دون اتصال» مقفلًا، لا سقوطًا صامتًا لبيانات تجريبية
+  // قد تظنها بيانات المقر.
+  var configLoaded = typeof window.HQ_CONFIG !== "undefined";
   var cfg = window.HQ_CONFIG || {};
   var supabaseUrl = String(cfg.supabaseUrl || "").trim();
   var supabaseAnonKey = String(cfg.supabaseAnonKey || "").trim();
   var store;
   var auth = { mode: "local", client: null, configError: "" };
 
-  if (!supabaseUrl && !supabaseAnonKey) {
+  if (!configLoaded) {
+    auth.mode = "misconfigured";
+    auth.configError = "تعذر تحميل إعداد المقر (config.js)، غالبًا لأنك دون اتصال. بيانات المقر لا تُحفظ على الجهاز، فارجع للاتصال ثم حدّث الصفحة. لن تُعرض بيانات تجريبية بدل بياناتك.";
+    store = makeUnavailableStore(auth.configError);
+  } else if (!supabaseUrl && !supabaseAnonKey) {
     store = LocalStore;
   } else if (!supabaseUrl || !supabaseAnonKey) {
     auth.mode = "misconfigured";
