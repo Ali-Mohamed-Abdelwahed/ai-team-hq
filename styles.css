@@ -720,6 +720,11 @@ main{padding-top:8px;padding-bottom:8px}
 }
 .compact-item{min-width:0;overflow-wrap:anywhere}
 .compact-scope{color:var(--muted)}
+.visual-chip{
+  border:1px solid rgba(167,139,250,.55);border-radius:999px;
+  padding:0 8px;font-size:.85em;font-weight:700;color:var(--ink);
+  background:rgba(167,139,250,.16);white-space:nowrap;
+}
 .compact-sep{color:var(--muted);opacity:.65}
 .digest-short{
   direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,Consolas,monospace;
@@ -1392,3 +1397,73 @@ main{padding-top:8px;padding-bottom:8px}
 .roles-card li+li{margin-top:4px}
 .roles-card b{color:var(--ink)}
 @media (max-width:860px){.roles-card{padding:12px 14px}}
+
+/* حزمة بصرية: Muse يرفع افتراضيًا، ورفع Ali fallback مطوي */
+.visual-fallback{
+  margin-top:8px;border:1px solid var(--line);border-radius:12px;
+  background:rgba(167,139,250,.07);min-width:0;
+}
+.visual-fallback>summary{
+  cursor:pointer;min-height:44px;display:flex;align-items:center;
+  padding:6px 10px;font-weight:700;color:#c4b5fd;overflow-wrap:anywhere;
+}
+.visual-fallback-body{
+  max-height:min(46dvh,520px);overflow-y:auto;overscroll-behavior:contain;
+  padding:0 10px 10px;display:grid;gap:10px;
+}
+.visual-fallback-body label{display:grid;gap:4px;min-width:0;font-weight:650}
+.visual-fallback-body textarea,.visual-fallback-body input,
+.visual-fallback-body select{
+  width:100%;min-width:0;min-height:44px;border:1px solid var(--line);
+  border-radius:10px;background:var(--panel);color:var(--ink);padding:8px 10px;
+}
+.visual-privacy-warning{
+  margin:0;padding:9px 10px;border:1px solid rgba(251,191,36,.45);
+  border-radius:10px;background:rgba(251,191,36,.09);line-height:1.7;
+}
+.visual-file-list{display:grid;gap:10px;min-width:0}
+.visual-file-card{
+  border:1px solid var(--line);border-radius:12px;padding:10px;
+  display:grid;gap:9px;min-width:0;background:rgba(255,255,255,.025);
+}
+.visual-file-head{
+  display:grid;grid-template-columns:112px minmax(0,1fr) auto;
+  gap:10px;align-items:start;min-width:0;
+}
+.visual-preview{
+  width:112px;height:84px;object-fit:contain;border:1px solid var(--line);
+  border-radius:10px;background:#111827;
+}
+.visual-file-head p{margin:3px 0;color:var(--muted);overflow-wrap:anywhere}
+.visual-digest{
+  direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;
+  font-size:.72rem;word-break:break-all;
+}
+.visual-meta-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+}
+.visual-check{
+  display:flex !important;grid-template-columns:none;align-items:center;gap:8px;
+  min-height:44px;
+}
+.visual-check input{width:22px;height:22px;min-height:22px;flex:none}
+.visual-upload-status{margin:0;line-height:1.7;overflow-wrap:anywhere}
+.visual-upload-status.is-error{color:#fecaca}
+.visual-upload-status.is-success{color:#b7f0c2}
+.message-visual{
+  margin:7px 0 2px;border-top:1px dashed var(--line);padding-top:4px;
+  min-width:0;overflow-wrap:anywhere;
+}
+.message-visual>summary{
+  cursor:pointer;min-height:44px;display:flex;align-items:center;gap:7px;
+  font-weight:700;color:#c4b5fd;
+}
+.message-visual ul{margin:4px 0;padding-inline-start:20px;line-height:1.7}
+.message-visual code{word-break:break-all}
+@media (max-width:640px){
+  .visual-fallback-body{max-height:min(52dvh,560px);padding-inline:8px}
+  .visual-file-head{grid-template-columns:84px minmax(0,1fr)}
+  .visual-preview{width:84px;height:68px}
+  .visual-file-head .btn{grid-column:1/-1;min-height:44px}
+  .visual-meta-grid{grid-template-columns:1fr}
+}

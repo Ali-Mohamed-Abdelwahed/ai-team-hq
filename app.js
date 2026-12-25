@@ -21,6 +21,10 @@
   var livePollInFlight = false;
   // حالة قائمة المنشن فوق صندوق الكتابة
   var mentionMenu = { open: false, items: [], active: 0, start: 0, end: 0, query: "" };
+  // رفع Ali اليدوي fallback فقط بعد 3 فشل Muse موثقة؛ الافتراضي
+  // أن Muse يلتقط/يرفع بنفسه. الملفات هنا أصلية بلا تصغير،
+  // والمعاينة وحدها مصغرة للعرض ولا تغيّر البايتات المرفوعة.
+  var visualSelections = [];
   // اختيار مستلمي الرسالة الجاية حالة محلية في الواجهة وحدها، منفصلة
   // تمامًا عن seat.enabled في قاعدة البيانات. enabled تعني العضو
   // مفعّل/موقوف في بطاقته، ولا تعني أنه مختار لهذه الرسالة؛ الخلط
@@ -1241,6 +1245,287 @@
   function plainBodyHtml(body) {
     return '<div class="msg-body">' + highlightMentions(esc(body)) + "</div>";
   }
+  // ---------- حزمة بصرية: Muse افتراضيًا، Ali fallback ----------
+  function visualModule() { return window.HQVisualEvidence || null; }
+  function setVisualStatus(message, isError) {
+    var el = $("visualUploadStatus");
+    if (!el) return;
+    el.textContent = message || "";
+    el.classList.toggle("is-error", !!isError);
+    el.classList.toggle("is-success", !!message && !isError);
+  }
+  function parseVisualAttempts() {
+    var raw = ($("visualAttempts") && $("visualAttempts").value) || "";
+    return raw.split(/\n+/).map(function (line) { return line.trim(); })
+      .filter(Boolean).map(function (line) {
+        var parts = line.split("|").map(function (part) { return part.trim(); });
+        return {
+          attempted_at: parts[0] || "",
+          method: parts[1] || "",
+          source: "claude_upload",
+          outcome: "failure",
+          reason: parts.slice(2).join(" | ")
+        };
+      });
+  }
+  function visualField(card, name) {
+    var el = card && card.querySelector('[data-visual-field="' + name + '"]');
+    if (!el) return "";
+    return el.type === "checkbox" ? el.checked : el.value;
+  }
+  function captureVisualMetadataFromDom() {
+    document.querySelectorAll("[data-visual-card]").forEach(function (card) {
+      var index = Number(card.getAttribute("data-visual-card"));
+      var item = visualSelections[index];
+      if (!item) return;
+      item.metadata = {
+        screen_state: visualField(card, "screen_state"),
+        route_state: visualField(card, "screen_state"),
+        viewport: {
+          width: Number(visualField(card, "viewport_width")),
+          height: Number(visualField(card, "viewport_height"))
+        },
+        device_profile: visualField(card, "device_profile"),
+        device_pixel_ratio: Number(visualField(card, "device_pixel_ratio")),
+        zoom_percent: Number(visualField(card, "zoom_percent")),
+        focus_point: {
+          x: Number(visualField(card, "focus_x")),
+          y: Number(visualField(card, "focus_y"))
+        },
+        focus_notes: visualField(card, "focus_notes"),
+        comparison_role: visualField(card, "comparison_role"),
+        pair_id: visualField(card, "pair_id"),
+        pixel_acceptance: visualField(card, "pixel_acceptance"),
+        task_version: visualField(card, "task_version"),
+        image_version: visualField(card, "image_version"),
+        captured_at: item.capturedAt,
+        cropped_to_scope: !!visualField(card, "cropped_to_scope"),
+        secrets_hidden: !!visualField(card, "secrets_hidden"),
+        contains_out_of_scope: !visualField(card, "final_clean"),
+        contains_secret_or_private: !visualField(card, "final_clean"),
+        out_of_scope: visualField(card, "out_of_scope"),
+        do_not_touch: visualField(card, "do_not_touch")
+      };
+    });
+  }
+  function visualInput(label, name, value, attrs) {
+    return '<label>' + esc(label) + '<input data-visual-field="' + esc(name) +
+      '" value="' + esc(value == null ? "" : value) + '" ' + (attrs || "") + '></label>';
+  }
+  function renderVisualSelections() {
+    var box = $("visualFileList");
+    if (!box) return;
+    if (!visualSelections.length) {
+      box.innerHTML = '<p class="hint">لا صور fallback مختارة. Muse يرفع افتراضيًا؛ لا تختار هنا إلا بعد 3 فشل موثقة وطلب محدد منه.</p>';
+      return;
+    }
+    box.innerHTML = visualSelections.map(function (item, index) {
+      var m = item.metadata;
+      return '<article class="visual-file-card" data-visual-card="' + index + '">' +
+        '<div class="visual-file-head"><img class="visual-preview" src="' +
+          esc(item.previewUrl) + '" alt="معاينة ' + esc(item.filename) + '">' +
+        '<div><b dir="ltr">' + esc(item.filename) + '</b>' +
+        '<p>' + item.width + '×' + item.height + 'px · ' +
+          (item.sizeBytes / 1024).toFixed(1) + 'KB · أصل بلا تصغير</p>' +
+        '<p class="visual-digest" dir="ltr" title="' + esc(item.sha256) + '">' +
+          esc(item.sha256) + '</p></div>' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-visual-remove="' +
+          index + '">إزالة</button></div>' +
+        '<div class="visual-meta-grid">' +
+        visualInput("الشاشة / الحالة / route", "screen_state", m.screen_state,
+          'placeholder="مثال: المقر / المجلس العام / شريط الأعضاء"') +
+        visualInput("viewport width", "viewport_width", m.viewport.width,
+          'type="number" min="100" max="10000" step="1"') +
+        visualInput("viewport height", "viewport_height", m.viewport.height,
+          'type="number" min="100" max="10000" step="1"') +
+        '<label>الجهاز<select data-visual-field="device_profile">' +
+          ["desktop", "phone-320", "phone-390", "custom"].map(function (profile) {
+            return '<option value="' + profile + '"' +
+              (m.device_profile === profile ? " selected" : "") + '>' +
+              profile + '</option>';
+          }).join("") + '</select></label>' +
+        visualInput("DPR", "device_pixel_ratio", m.device_pixel_ratio,
+          'type="number" min="1" max="4" step="0.25"') +
+        visualInput("zoom %", "zoom_percent", m.zoom_percent,
+          'type="number" min="25" max="500" step="1"') +
+        visualInput("نقطة التركيز x (0..1)", "focus_x", m.focus_point.x,
+          'type="number" min="0" max="1" step="0.01"') +
+        visualInput("نقطة التركيز y (0..1)", "focus_y", m.focus_point.y,
+          'type="number" min="0" max="1" step="0.01"') +
+        '<label>قبل / بعد<select data-visual-field="comparison_role">' +
+          [["single", "صورة واحدة"], ["before", "قبل"], ["after", "بعد"]]
+            .map(function (pair) {
+              return '<option value="' + pair[0] + '"' +
+                (m.comparison_role === pair[0] ? " selected" : "") + '>' +
+                pair[1] + '</option>';
+            }).join("") + '</select></label>' +
+        visualInput("pair_id إن قبل/بعد", "pair_id", m.pair_id) +
+        visualInput("نسخة المهمة", "task_version", m.task_version) +
+        visualInput("نسخة الصورة", "image_version", m.image_version) +
+        '</div>' +
+        '<label>ملاحظات التركيز / أسهم نصية<textarea data-visual-field="focus_notes" rows="2" placeholder="ركز على… عند x/y…">' +
+          esc(m.focus_notes) + '</textarea></label>' +
+        '<label>معيار قبول مربوط بالبكسل<textarea data-visual-field="pixel_acceptance" rows="2" placeholder="مثال: عند viewport 390px لا يزيد عرض الشريط عن 390px ولا يُقص آخر عضو عند x=…">' +
+          esc(m.pixel_acceptance) + '</textarea></label>' +
+        '<div class="visual-meta-grid">' +
+        visualInput("ما خارج النطاق", "out_of_scope", m.out_of_scope) +
+        visualInput("الممنوع لمسه", "do_not_touch", m.do_not_touch) +
+        '</div>' +
+        '<label class="visual-check"><input type="checkbox" data-visual-field="cropped_to_scope"' +
+          (m.cropped_to_scope ? " checked" : "") +
+          '> قصصت/أخفيت ما خارج نطاق المهمة</label>' +
+        '<label class="visual-check"><input type="checkbox" data-visual-field="secrets_hidden"' +
+          (m.secrets_hidden ? " checked" : "") +
+          '> أخفيت أي سر أو نافذة خاصة</label>' +
+        '<label class="visual-check"><input type="checkbox" data-visual-field="final_clean"' +
+          (!m.contains_out_of_scope && !m.contains_secret_or_private ? " checked" : "") +
+          '> الصورة النهائية لا يظهر فيها خارج نطاق ولا سر/خاص</label>' +
+        '</article>';
+    }).join("");
+  }
+  function inspectVisualFile(file) {
+    return file.arrayBuffer().then(function (buffer) {
+      var mod = visualModule();
+      var bytes = new Uint8Array(buffer);
+      var sniffed = mod ? mod.sniffImageType(bytes) : "";
+      var checked = mod ? mod.validateFileSelection([{
+        name: file.name, type: file.type, size: file.size, bytes: bytes
+      }]) : { ok: false, errors: [{ detail: "وحدة الحزمة البصرية غير محملة." }] };
+      if (!checked.ok) throw new Error(checked.errors.map(function (e) {
+        return e.detail;
+      }).join(" "));
+      return crypto.subtle.digest("SHA-256", buffer).then(function (digest) {
+        var hex = Array.from(new Uint8Array(digest)).map(function (b) {
+          return b.toString(16).padStart(2, "0");
+        }).join("");
+        var previewUrl = URL.createObjectURL(file);
+        function dimensions(width, height) {
+          return {
+            file: file, previewUrl: previewUrl, filename: file.name,
+            mimeType: sniffed || file.type, sizeBytes: file.size,
+            width: width, height: height, sha256: "sha256:" + hex,
+            capturedAt: new Date(file.lastModified || Date.now()).toISOString(),
+            metadata: {
+              screen_state: "", route_state: "",
+              viewport: { width: width, height: height },
+              device_profile: width === 320 ? "phone-320"
+                : width === 390 ? "phone-390" : "desktop",
+              device_pixel_ratio: 1, zoom_percent: 100,
+              focus_point: { x: 0.5, y: 0.5 }, focus_notes: "",
+              comparison_role: "single", pair_id: "",
+              pixel_acceptance: "", task_version: "message-v1",
+              image_version: "v1",
+              captured_at: new Date(file.lastModified || Date.now()).toISOString(),
+              cropped_to_scope: false, secrets_hidden: false,
+              contains_out_of_scope: true, contains_secret_or_private: true,
+              out_of_scope: "لا شيء خارج نطاق المهمة ظاهر بعد القص",
+              do_not_touch: "لا تلمس ما خارج النطاق المذكور في الرسالة"
+            }
+          };
+        }
+        if (window.createImageBitmap) {
+          return createImageBitmap(file).then(function (bitmap) {
+            var item = dimensions(bitmap.width, bitmap.height);
+            if (bitmap.close) bitmap.close();
+            return item;
+          });
+        }
+        return new Promise(function (resolve, reject) {
+          var img = new Image();
+          img.onload = function () {
+            resolve(dimensions(img.naturalWidth, img.naturalHeight));
+          };
+          img.onerror = function () {
+            URL.revokeObjectURL(previewUrl);
+            reject(new Error(file.name + ": تعذر قراءة أبعاد الصورة."));
+          };
+          img.src = previewUrl;
+        });
+      });
+    });
+  }
+  function buildAliFallbackManifest(refs) {
+    captureVisualMetadataFromDom();
+    var mod = visualModule();
+    if (!mod) return { manifest: null, errors: [{
+      code: "visual_evidence_module_missing",
+      detail: "وحدة الحزمة البصرية غير محملة؛ لم يُرسل شيء."
+    }] };
+    var manifest = mod.normalizeManifest({
+      source: "ali_fallback",
+      capture_method: "manual_fallback",
+      upload_attempts: parseVisualAttempts(),
+      ali_fallback_requested: true,
+      images: visualSelections.map(function (item, index) {
+        return Object.assign({}, item.metadata, {
+          screenshot_ref: refs && refs[index]
+            ? refs[index] : "hq-visual:pending/" + item.sha256.slice(7),
+          filename: item.filename,
+          mime_type: item.mimeType,
+          size_bytes: item.sizeBytes,
+          width: item.width,
+          height: item.height,
+          sha256: item.sha256,
+          captured_at: item.capturedAt
+        });
+      })
+    });
+    return { manifest: manifest, errors: mod.visualEvidenceErrors(manifest) };
+  }
+  function clearVisualSelections() {
+    visualSelections.forEach(function (item) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+    visualSelections = [];
+    if ($("visualFiles")) $("visualFiles").value = "";
+    if ($("visualAttempts")) $("visualAttempts").value = "";
+    renderVisualSelections();
+  }
+  function visualBodyParts(body) {
+    var raw = String(body || "");
+    var marker = raw.indexOf("\n[حزمة بصرية]");
+    var mod = visualModule();
+    var manifest = mod ? mod.parseManifestFromBody(raw) : null;
+    var display = marker === -1
+      ? raw.replace(/^visual_manifest_json:.*$/m, "").trim()
+      : raw.slice(0, marker).trim();
+    return { display: display, manifest: manifest };
+  }
+  function messageVisualHtml(body) {
+    var parts = visualBodyParts(body);
+    var manifest = parts.manifest;
+    if (!manifest || !manifest.images || !manifest.images.length) return "";
+    var mod = visualModule();
+    var state = mod ? mod.uploadState(manifest) : null;
+    var source = state ? state.sourceLabel : (manifest.source || "مصدر غير مذكور");
+    var attempts = manifest.upload_attempts || [];
+    var images = manifest.images.map(function (image, index) {
+      return '<li><b dir="ltr">' + esc(image.filename || ("صورة " + (index + 1))) +
+        '</b> · ' + esc(image.width || "?") + '×' + esc(image.height || "?") +
+        'px · viewport ' + esc(image.viewport ? image.viewport.width + "x" +
+          image.viewport.height : "غير مذكور") + ' · ' +
+        esc(image.route_state || image.screen_state || "حالة غير مذكورة") +
+        '<br><code dir="ltr">' + esc(image.sha256 || "") + '</code>' +
+        (image.pixel_acceptance
+          ? '<br>معيار البكسل: ' + esc(image.pixel_acceptance) : "") +
+        (image.out_of_scope
+          ? '<br>ما خارج النطاق: ' + esc(image.out_of_scope) : "") +
+        (image.do_not_touch
+          ? '<br>الممنوع لمسه: ' + esc(image.do_not_touch) : "") +
+        '</li>';
+    }).join("");
+    var attemptText = attempts.length
+      ? '<p>محاولات الرفع: ' + attempts.map(function (attempt) {
+          return esc(attempt.attempted_at + " " + attempt.method + " " +
+            attempt.outcome + (attempt.reason ? " — " + attempt.reason : ""));
+        }).join(" | ") + '</p>'
+      : '<p>لا محاولات رفع موثقة في الحزمة؛ مصدر Muse الافتراضي لا يحتاج طلب Ali.</p>';
+    return '<details class="message-visual"><summary><span class="visual-chip">بصري</span> ' +
+      esc(source) + ' · ' + manifest.images.length + ' صورة</summary>' +
+      '<ul>' + images + '</ul>' + attemptText +
+      '<p class="hint">المؤشر لا يعني أن عضوًا رأى الصورة؛ الرؤية بمرفق/مدخل فعلي وتصريح وترديد بصمة كل صورة.</p></details>';
+  }
+
   function enhanceMarkdown(root) {
     if (window.HQMarkdown) window.HQMarkdown.enhance(root);
   }
@@ -1351,7 +1636,10 @@
         '<div class="msg-name"><span style="color:' + esc(color) + '">' + esc(m.senderName) + "</span>" +
         (recipients.length ? '<span class="hint">إلى: ' + esc(recipients.join("، ")) + "</span>" : "") +
         "</div>" +
-        (m.senderType === "agent" ? agentBodyHtml(m.body) : plainBodyHtml(m.body)) +
+        (m.senderType === "agent"
+          ? agentBodyHtml(visualBodyParts(m.body).display)
+          : plainBodyHtml(visualBodyParts(m.body).display)) +
+        messageVisualHtml(m.body) +
         deliveryChipsHtml(m) +
         '<div class="msg-meta"><time>' + esc(fmtDate(m.createdAt)) + "</time>" +
         (m.routingStatus ? '<span class="routing-chip">' + esc(m.routingStatus) + "</span>" : "") +
@@ -1560,6 +1848,76 @@
     return '<details class="compact-details"><summary>' +
       esc(label || "التفاصيل") + "</summary>" + innerHtml + "</details>";
   }
+  // مؤشر بصري صغير في السطر المختصر؛ manifest كامل في التفاصيل.
+  // «بصري» تعني سكرين إلزاميًا مع النص، لا أن العضو رآه فعلًا:
+  // الرؤية تصريح المراجع وترديد بصمة الصورة عند GO.
+  function visualChip(item) {
+    if (!item || !item.visualRequired) return "";
+    var v = item.visualEvidence || {};
+    var images = Array.isArray(v.images) && v.images.length ? v.images : [v];
+    var mod = visualModule();
+    var source = mod && v.images ? mod.uploadState(v).sourceLabel
+      : "Muse يرفع افتراضيًا";
+    var title = "حزمة بصرية · " + source + " · " + images.length + " صورة" +
+      images.map(function (image) {
+        return " · " + (image.filename || "سكرين") + " " +
+          (image.width || "?") + "x" + (image.height || "?") + " " +
+          (image.sha256 || "");
+      }).join("");
+    return '<span class="compact-item visual-chip" title="' + esc(title) +
+      '">بصري</span>';
+  }
+  function visualManifestText(item) {
+    if (!item || !item.visualRequired) return "لا حزمة بصرية؛ مهمة نصية";
+    var v = item.visualEvidence;
+    if (!v) return "بصرية مطلوبة لكن manifest غير مقروء؛ لا GO بصري من نص وحده";
+    var mod = visualModule();
+    var manifest = mod ? mod.normalizeManifest(v) : v;
+    var state = mod ? mod.uploadState(manifest) : null;
+    var attempts = manifest.upload_attempts || [];
+    var lines = [
+      "المصدر: " + (state ? state.sourceLabel : manifest.source || "غير مذكور") +
+        " · طريقة الالتقاط: " + (manifest.capture_method || "غير مذكورة") +
+        " · محاولات موثقة: " + attempts.length +
+        (state ? " (فشل مميز " + state.distinctFailureCount + ")" : ""),
+      attempts.length
+        ? "أسباب المحاولات: " + attempts.map(function (attempt) {
+            return attempt.attempted_at + " " + attempt.method + " " +
+              attempt.outcome + (attempt.reason ? " — " + attempt.reason : "");
+          }).join(" | ")
+        : "لا محاولات فشل موثقة؛ نجاح Muse الأول لا يطلب Ali."
+    ];
+    (manifest.images || []).forEach(function (image, index) {
+      lines.push(
+        "صورة " + (index + 1) + ": " + (image.filename || "بلا اسم") +
+        " · " + (image.width || "?") + "x" + (image.height || "?") + "px" +
+        " · " + (image.size_bytes || "?") + " bytes" +
+        " · مرجع خاص " + (image.screenshot_ref || "غير مذكور") +
+        " · بصمة كاملة " + (image.sha256 || "غير مذكورة") +
+        " · viewport " + (image.viewport
+          ? image.viewport.width + "x" + image.viewport.height : "غير مذكور") +
+        " · جهاز " + (image.device_profile || "غير مذكور") +
+        " · DPR " + (image.device_pixel_ratio || "?") +
+        " · zoom " + (image.zoom_percent || "?") + "%" +
+        " · شاشة/حالة " + (image.screen_state || image.route_state || "غير مذكورة") +
+        " · تركيز " + (image.focus_point
+          ? image.focus_point.x + "," + image.focus_point.y : "غير مذكور") +
+        " — " + (image.focus_notes || "غير مذكور") +
+        " · قبل/بعد " + (image.comparison_role || "single") +
+        (image.pair_id ? " pair " + image.pair_id : "") +
+        " · معيار بكسل: " + (image.pixel_acceptance || "غير مذكور") +
+        " · نسخة مهمة/صورة: " + (image.task_version || "?") + "/" +
+          (image.image_version || "?") +
+        " · التقطت " + (image.captured_at || "غير مذكور") +
+        " · ما خارج النطاق: " + (image.out_of_scope || "غير مذكور") +
+        " · الممنوع لمسه: " + (image.do_not_touch || "غير مذكور")
+      );
+    });
+    lines.push(item.visualSeenSha256
+      ? "صرح المراجع برؤيتها وردد " + item.visualSeenSha256
+      : "لم يصرح مراجع برؤيتها بعد؛ لا GO بصري من النص وحده");
+    return lines.join("\n");
+  }
   function reviewDecisionChip(task) {
     if (task.reviewStatus === "go") {
       return '<span class="compact-item review-go">GO ✓</span>';
@@ -1580,6 +1938,7 @@
       task.artifactVersion
         ? '<span class="compact-item">نسخة <code dir="ltr">' +
           esc(task.artifactVersion) + "</code></span>" : "",
+      visualChip(task),
       task.artifactRef ? digestChip(task.artifactDigest, "بصمة المحتوى") : "",
       task.reviewPackageId
         ? '<span class="compact-item">حزمة مسجلة <code class="digest-short" dir="ltr" title="' +
@@ -1636,6 +1995,7 @@
         ? task.suggestedLeaseSeconds + " ثانية عند الاستلام" : "غير محدد"],
       ["شروط الإيقاف", task.stopConditions || "غير مذكورة"],
       ["الأدلة المطلوبة", task.evidenceRequired || "غير مذكورة"],
+      ["الحزمة البصرية", visualManifestText(task)],
       ["الإلغاء", task.cancelledAt
         ? "ملغاة في " + fmtDate(task.cancelledAt) +
           (task.cancellationReason ? " · " + task.cancellationReason : "")
@@ -1942,6 +2302,7 @@
         (proposal.timeEstimate || "؟")],
       ["الاعتماديات", proposal.dependencies || "غير مذكورة"],
       ["الأدلة / المصادر", proposal.evidenceSources || "غير مذكورة"],
+      ["الحزمة البصرية", visualManifestText(proposal)],
       ["ما لم يُثبت بعد", proposal.unknowns || "غير مذكور"],
       ["شروط الإيقاف", proposal.stopConditions || "غير مذكورة"],
       ["allow-always", proposal.noAllowAlwaysAck
@@ -2000,6 +2361,7 @@
           ' ← المنفذ: ' + esc(compactSeatName(proposal.executorSeatId)) + '</span>',
         '<span class="compact-item">المراجع: ' + esc(compactSeatName(proposal.reviewerSeatId)) + '</span>',
         '<span class="compact-item">البوابة: ' + esc(compactSeatName(proposal.gateReviewerSeatId)) + '</span>',
+        visualChip(proposal),
         digestChip(proposal.contentHash, "بصمة المحتوى"),
         '<span class="compact-item compact-scope">' +
           esc(proposal.scopeKind === "execution"
@@ -2759,25 +3121,62 @@
     }
   });
 
-  $("composerForm").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var text = $("composerText").value.trim();
-    if (!text) return;
-    var info = computeRecipients(text);
-    var room = currentRoom();
-    var recipientIds = info.recipients.map(function (s) { return s.id; });
-    var mentionNames = info.parsed.mentioned.map(function (s) { return s.handle || s.name; });
-    if (info.parsed.all) mentionNames.unshift("all");
+  renderVisualSelections();
+  $("visualFiles").addEventListener("change", function (e) {
+    var files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    captureVisualMetadataFromDom();
+    if (visualSelections.length + files.length > 3) {
+      setVisualStatus("الحد الأقصى 3 صور في الحزمة؛ لم تُضف صور جديدة.", true);
+      return;
+    }
+    setVisualStatus("بفحص الصور الأصلية وبصماتها وأبعادها بلا تصغير…");
+    Promise.all(files.map(inspectVisualFile)).then(function (items) {
+      var digests = {};
+      visualSelections.forEach(function (item) { digests[item.sha256] = true; });
+      var duplicate = items.some(function (item) {
+        if (digests[item.sha256]) return true;
+        digests[item.sha256] = true;
+        return false;
+      });
+      if (duplicate) {
+        items.forEach(function (item) { URL.revokeObjectURL(item.previewUrl); });
+        setVisualStatus("في صورة مكررة بنفس البصمة؛ لم تُضف المجموعة.", true);
+        return;
+      }
+      visualSelections = visualSelections.concat(items);
+      renderVisualSelections();
+      setVisualStatus("اتضافت " + items.length +
+        " صورة أصلية للمعاينة. أكمل metadata والخصوصية وسجل 3 فشل Muse قبل الإرسال؛ لم يُرفع شيء بعد.");
+    }).catch(function (err) {
+      setVisualStatus(String((err && err.message) || err), true);
+    });
+  });
+  $("visualFileList").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-visual-remove]");
+    if (!btn) return;
+    captureVisualMetadataFromDom();
+    var index = Number(btn.getAttribute("data-visual-remove"));
+    var removed = visualSelections.splice(index, 1)[0];
+    if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    renderVisualSelections();
+    setVisualStatus("اتشالت الصورة من مسودة fallback؛ لم يكن قد رُفع شيء.");
+  });
+
+  function sendComposerMessage(text, body, info, room, recipientIds, mentionNames) {
     var createdMessage = null;
-    store.createMessage({
+    return store.createMessage({
       roomId: state.roomId, senderType: "ali", senderId: "ali", senderName: "Ali",
-      body: text, recipients: recipientIds, mentions: mentionNames,
+      body: body, recipients: recipientIds, mentions: mentionNames,
       routingStatus: recipientIds.length ? "اتسجلت في الغرفة" : "بدون مستلمين"
     }).then(function (created) {
       createdMessage = created;
       var chain = Promise.resolve();
       routingNotices(info.recipients).forEach(function (notice) {
-        chain = chain.then(function () { return systemMessage(state.roomId, notice, "حالة التوجيه"); });
+        chain = chain.then(function () {
+          return systemMessage(state.roomId, notice, "حالة التوجيه");
+        });
       });
       return chain;
     }).then(function () {
@@ -2790,22 +3189,112 @@
       closeMentionMenu();
       return refresh(true);
     }).then(function () {
-      // تنبيه Gemini الحقيقي: فقط إن كان كرسيه موصولًا فعليًا (بعد
-      // نشر الدالة وضبط سرها واختبار القبول). المتصفح يطلب دالة
-      // الخادم بجلسته، والمفتاح لا يغادر أسرار الخادم أبدًا. أي فشل
-      // يظهر في شريحة التسليم وحالة last_error، لا يُخفى ولا يُجمَّل.
       var gemini = seatById("gemini");
       if (createdMessage && recipientIds.indexOf("gemini") !== -1 &&
           gemini && gemini.connection === "connected") {
         return store.invokeGeminiDispatch(createdMessage.id).then(function () {
           return pollLiveMessages();
-        }).catch(function (err) {
+        }).catch(function () {
           return systemMessage(state.roomId,
             "⚠️ Gemini: فشل التنبيه — شوف شريحة التسليم تحت رسالتك.",
             "حالة التوجيه").then(function () { return refresh(true); });
         });
       }
       return null;
+    }).then(function () {
+      return createdMessage;
+    }).catch(function (err) {
+      if (createdMessage) err.createdMessage = createdMessage;
+      throw err;
+    });
+  }
+
+  $("composerForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = $("composerText").value.trim();
+    if (!text) {
+      if (visualSelections.length) {
+        setVisualStatus("اكتب نص المهمة/السؤال مع السكرين؛ الصورة وحدها بلا نطاق لا تُرسل.", true);
+        $("composerText").focus();
+      }
+      return;
+    }
+    var info = computeRecipients(text);
+    var room = currentRoom();
+    var recipientIds = info.recipients.map(function (s) { return s.id; });
+    var mentionNames = info.parsed.mentioned.map(function (s) {
+      return s.handle || s.name;
+    });
+    if (info.parsed.all) mentionNames.unshift("all");
+    if (!visualSelections.length) {
+      sendComposerMessage(text, text, info, room, recipientIds, mentionNames)
+        .catch(function (err) { showAppError(err); });
+      return;
+    }
+    var built = buildAliFallbackManifest(null);
+    if (built.errors.length) {
+      $("visualFallback").open = true;
+      setVisualStatus("لم يُرفع ولم يُرسل شيء: " + built.errors.map(function (error) {
+        return error.detail;
+      }).join(" "), true);
+      return;
+    }
+    var sendButton = e.target.querySelector(".btn-send");
+    if (sendButton) sendButton.disabled = true;
+    setVisualStatus("برفع الصور الأصلية لbucket خاص قبل إرسال الرسالة…");
+    var uploaded = [];
+    var chain = Promise.resolve();
+    visualSelections.forEach(function (item, index) {
+      chain = chain.then(function () {
+        return store.uploadVisualEvidence(item.file, built.manifest.images[index])
+          .then(function (result) {
+            uploaded[index] = result;
+            if (result.warning) setVisualStatus(result.warning);
+          });
+      });
+    });
+    chain.then(function () {
+      var refs = uploaded.map(function (result) { return result.ref; });
+      var finalBuilt = buildAliFallbackManifest(refs);
+      if (finalBuilt.errors.length) {
+        throw new Error(finalBuilt.errors.map(function (error) {
+          return error.detail;
+        }).join(" "));
+      }
+      var manifest = finalBuilt.manifest;
+      var body = text + "\n\n[حزمة بصرية]\n" +
+        "visual_manifest_json: " + JSON.stringify(manifest) + "\n" +
+        manifest.images.map(function (image) {
+          return "filename: " + image.filename +
+            " · dimensions: " + image.width + "x" + image.height + "\n" +
+            "screenshot_ref: " + image.screenshot_ref + "\n" +
+            "visual_sha256: " + image.sha256;
+        }).join("\n") +
+        "\nالمصدر: Ali fallback بعد 3 فشل Muse موثقة. الصورة يجب أن تصل كمرفق بريد حقيقي لInstinct أو مدخل بصري لGemini؛ النص وحده ليس رؤية، ولا GO بصري بلا تصريح وترديد بصمة كل صورة.";
+      return sendComposerMessage(
+        text, body, info, room, recipientIds, mentionNames);
+    }).then(function () {
+      var localOnly = uploaded.some(function (result) { return result.localOnly; });
+      clearVisualSelections();
+      setVisualStatus(localOnly
+        ? "اتسجلت الرسالة محليًا بmanifest فقط؛ لا رفع خاص ولا مرفق Instinct مثبت في الوضع المحلي."
+        : "اترفعت الصور الأصلية لbucket خاص واتسجلت الرسالة. وصولها لInstinct كمرفق يثبته hook والقبول الحي، لا مجرد الرفع.");
+    }).catch(function (err) {
+      var cleanup = err && err.createdMessage
+        ? Promise.resolve()
+        : Promise.all(uploaded.filter(Boolean).map(function (result) {
+            return store.deleteVisualEvidence(result.ref).catch(function () {
+              return false;
+            });
+          }));
+      return cleanup.then(function () {
+        setVisualStatus((err && err.createdMessage
+          ? "الرسالة اتسجلت لكن خطوة بعدها فشلت؛ لم أحذف الصور حتى لا تنكسر الحزمة: "
+          : "فشل الرفع/الإرسال، فلم تُرسل رسالة تدّعي مرفقًا وبقيت المسودة والصور: ") +
+          String((err && err.message) || err), true);
+      });
+    }).then(function () {
+      if (sendButton) sendButton.disabled = false;
     });
   });
 

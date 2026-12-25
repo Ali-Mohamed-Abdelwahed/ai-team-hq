@@ -518,6 +518,17 @@
       saveLocal(db);
       return Promise.resolve(msg);
     },
+    // الوضع المحلي لا يملك bucket خاصًا ولا يستطيع تمرير ملف
+    // لInstinct؛ نرجع مرجعًا محليًا معلنًا ولا ندّعي رفعًا.
+    uploadVisualEvidence: function (file, meta) {
+      var digest = String((meta && meta.sha256) || "").replace(/^sha256:/, "");
+      return Promise.resolve({
+        ref: "local-visual:" + digest + "/" + encodeURIComponent(file.name || "screenshot"),
+        localOnly: true,
+        warning: "وضع محلي تجريبي: المعاينة والmanifest فقط، لا رفع خاص ولا مرفق Instinct مثبت."
+      });
+    },
+    deleteVisualEvidence: function () { return Promise.resolve(true); },
     getTaskApprovalAvailability: function () { return Promise.resolve(true); },
     getTaskEvidenceAvailability: function () { return Promise.resolve(true); },
     listTaskEvidence: function () {
@@ -1206,6 +1217,11 @@
         cancelledAt: r.cancelled_at || null,
         cancellationReason: r.cancellation_reason || "",
         sourceProposalId: r.source_proposal_id || "",
+        visualRequired: !!r.visual_required,
+        visualEvidence: r.visual_evidence || null,
+        visualSeenBySeatId: r.visual_seen_by_seat_id || "",
+        visualSeenSha256: r.visual_seen_sha256 || "",
+        visualSeenAt: r.visual_seen_at || null,
         approvalMigrationApplied: Object.prototype.hasOwnProperty.call(r, "scope_kind")
       };
       return taskWorkflow ? taskWorkflow.defaultsForTask(task) : task;
@@ -1335,6 +1351,8 @@
         aliDecidedAt: r.ali_decided_at || null,
         convertedTaskId: r.converted_task_id || "",
         convertedAt: r.converted_at || null,
+        visualRequired: !!r.visual_required,
+        visualEvidence: r.visual_evidence || null,
         createdAt: r.created_at || "",
         updatedAt: r.updated_at || ""
       };
@@ -1509,6 +1527,45 @@
           recipients: msg.recipients || [], mentions: msg.mentions || [],
           routing_status: msg.routingStatus || ""
         }).select()).then(messageFromRow);
+      },
+      // رفع يدوي fallback فقط: الملف الأصلي كما هو إلى bucket
+      // خاص hq-visual-evidence بجلسة Ali المالكة. لا رابط عام،
+      // ولا تصغير/إعادة ترميز. قبل SQL/bucket يرجع خطأ صريح
+      // والواجهة لا ترسل الرسالة ولا تدّعي أن الصورة وصلت.
+      uploadVisualEvidence: function (file, meta) {
+        if (!client.storage || typeof client.storage.from !== "function") {
+          return Promise.reject(new Error(
+            "visual_storage_unavailable: عميل Supabase لا يعرض Storage؛ لم تُرفع الصورة ولم تُرسل الرسالة."));
+        }
+        var digest = String((meta && meta.sha256) || "")
+          .replace(/^sha256:/, "").toLowerCase();
+        var ext = file && file.type === "image/png" ? "png" : "jpg";
+        var folder = (window.crypto && window.crypto.randomUUID)
+          ? window.crypto.randomUUID() : uid("visual");
+        var path = "messages/" + folder + "/" + digest + "." + ext;
+        return client.storage.from("hq-visual-evidence").upload(path, file, {
+          contentType: file.type,
+          cacheControl: "0",
+          upsert: false
+        }).then(function (res) {
+          if (res.error) {
+            var raw = String(res.error.message || res.error || "");
+            throw new Error(/bucket|not found|does not exist/i.test(raw)
+              ? "visual_evidence_migration_required: bucket الخاص hq-visual-evidence غير جاهز بعد؛ طبّق supabase/visual-evidence.sql باعتماد Ali أولًا. لم تُرسل الرسالة."
+              : "visual_upload_failed: " + raw);
+          }
+          return { ref: "hq-visual:" + path, path: path, localOnly: false };
+        });
+      },
+      deleteVisualEvidence: function (ref) {
+        var path = String(ref || "").replace(/^hq-visual:/, "");
+        if (!path || path === String(ref || "") ||
+            !client.storage || typeof client.storage.from !== "function") {
+          return Promise.resolve(false);
+        }
+        return client.storage.from("hq-visual-evidence").remove([path])
+          .then(function (res) { return !res.error; })
+          .catch(function () { return false; });
       },
       getTaskApprovalAvailability: function () {
         if (taskApprovalAvailability !== null) {
@@ -1933,7 +1990,8 @@
   // وضع خطأ صريح عند نقص الإعداد: لا بيانات محلية متنكرة في زي الخادم.
   function makeUnavailableStore(message) {
     var methods = ["listSeats", "createSeat", "updateSeat", "listProjects",
-      "createProject", "listMessages", "createMessage", "listTasks", "createTask",
+      "createProject", "listMessages", "createMessage", "uploadVisualEvidence",
+      "deleteVisualEvidence", "listTasks", "createTask",
       "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
       "listTaskEvidence", "decideTaskApproval", "listTaskProposals",
       "listTaskProposalEvidence", "decideTaskProposal",

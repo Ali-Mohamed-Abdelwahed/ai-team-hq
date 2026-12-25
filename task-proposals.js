@@ -76,12 +76,53 @@
     if (!input) return "";
     return input[camel] != null ? input[camel] : input[snake];
   }
+
+  // --- حزمة بصرية (طلب Ali 2026-12-25، تعديل 08:33) ---
+  // Muse يلتقط/يرفع افتراضيًا من مصدر مشروع متاح؛ Ali fallback
+  // فقط بعد 3 محاولات Muse مختلفة وموثقة فشلت. الصيغة الكاملة
+  // في visual-evidence.js (حتى 3 PNG/JPG، كل واحدة ≤5MB أصلية،
+  // metadata وخصوصية لكل صورة). إن غابت الوحدة في اختبار قديم،
+  // لا نخترع قبولًا: manifest يُرفض كغير قابل للتحقق الكامل.
+  var VISUAL_STRONG_RE =
+    /مراجعة بصرية|فحص بصري|تدقيق بصري|visual review|visual inspection|screenshot|سكرين ?شوت|لقطة شاشة|قارن الشاشة|شكل الشاشة/i;
+  var VISUAL_BROAD_RE =
+    /واجهة|تصميم|شاشة|\bUI\b|\bUX\b|layout|mockup|prototype|نموذج أولي/i;
+  function visualModule() {
+    return global.HQVisualEvidence || null;
+  }
+  function normalizeVisualEvidence(input) {
+    var raw = pick(input || {}, "visualEvidence", "visual_evidence");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var mod = visualModule();
+    return mod ? mod.normalizeManifest(raw) : raw;
+  }
+  function visualEvidenceErrors(manifest) {
+    var mod = visualModule();
+    if (!mod) {
+      return [{ code: "visual_evidence_module_missing",
+        criterion: "evidence_sources",
+        detail: "وحدة visual-evidence.js غير محملة، فلا تحقق كامل من الحزمة البصرية ولا توزيع بصري." }];
+    }
+    return mod.visualEvidenceErrors(manifest);
+  }
+  function visualSignals(p) {
+    var joined = [p.title, p.goal, p.description, p.acceptanceCriteria,
+      p.expectedResult, p.artifactPlan].join("\n");
+    return {
+      strong: VISUAL_STRONG_RE.test(joined),
+      broad: VISUAL_BROAD_RE.test(joined)
+    };
+  }
+  function visualManifestText(manifest) {
+    var mod = visualModule();
+    return manifest && mod ? mod.manifestText(manifest) : "";
+  }
   function normalizeProposal(input, proposerSeatId) {
     input = input || {};
     var externalMode = text(pick(input, "externalActionMode", "external_action_mode"), 20);
     var externalActions = text(pick(input, "externalActions", "external_actions"), 2000);
     if (!externalMode) externalMode = externalActions ? "declared" : "";
-    return {
+    var proposal = {
       clientRequestId: text(pick(input, "clientRequestId", "client_request_id"), 120),
       proposerSeatId: text(proposerSeatId || pick(input, "proposerSeatId", "proposer_seat_id"), 120),
       roomId: text(pick(input, "roomId", "project_id") || input.room_id, 120),
@@ -114,6 +155,17 @@
       stopConditions: text(pick(input, "stopConditions", "stop_conditions"), 3000),
       noAllowAlwaysAck: bool(pick(input, "noAllowAlwaysAck", "no_allow_always_ack"))
     };
+    proposal.visualEvidence = normalizeVisualEvidence(input);
+    var signals = visualSignals(proposal);
+    // عبارة بصرية صريحة (مراجعة بصرية/سكرين شوت...) تفرض الحزمة
+    // حتى لو نسي الموزع العلم؛ كلمة واجهة/تصميم العامة وحدها
+    // تعليم «ناقص بصريًا» كتحذير لا رفض، فمهام نقاش التصميم
+    // النصية لا تنكسر، لكن لا يمر النقص صامتًا.
+    proposal.visualRequired =
+      bool(pick(input, "visualRequired", "visual_required")) || signals.strong;
+    proposal.visualSuspected =
+      !proposal.visualRequired && signals.broad && !proposal.visualEvidence;
+    return proposal;
   }
   function normalizeComparable(value) {
     return String(value || "")
@@ -141,7 +193,9 @@
       p.artifactPlan, p.executorSeatId, p.reviewerSeatId, p.risks,
       p.permissionsNeeded, p.costEstimate, p.timeEstimate, p.dependencies,
       p.evidenceSources, p.unknowns, p.stopConditions,
-      p.noAllowAlwaysAck ? "no-allow-always" : ""
+      p.noAllowAlwaysAck ? "no-allow-always" : "",
+      p.visualRequired ? "visual-required" : "",
+      visualManifestText(p.visualEvidence)
     ].map(function (part) {
       part = String(part || "");
       return part.length + ":" + part;
@@ -178,7 +232,7 @@
   function hasSecret(p) {
     var joined = Object.keys(p).map(function (key) {
       return typeof p[key] === "string" ? p[key] : "";
-    }).join("\n");
+    }).join("\n") + "\n" + visualManifestText(p.visualEvidence);
     return SECRET_PATTERNS.some(function (pattern) { return pattern.test(joined); });
   }
   function hasPlaceholder(value) {
@@ -382,12 +436,27 @@
           : "لا تكرار مطابق في الاقتراحات النشطة أو المهام المفتوحة المقدمة للتحقق؛ التكرار المعنوي حكم الرئيس.",
       true);
 
+    // حزمة بصرية: إلزامية عند visual_required أو عبارة بصرية
+    // صريحة، وصيغتها تُفحص دائمًا إن حضرت حتى في مهمة نصية.
+    // كلمة واجهة/تصميم العامة بلا حزمة تحذير «ناقص بصريًا» يظهر
+    // في النتيجة والتنبيه والبطاقة، لا رفض ولا مرور صامت.
+    var visualErrors = (p.visualRequired || p.visualEvidence)
+      ? visualEvidenceErrors(p.visualEvidence) : [];
+    var warnings = p.visualSuspected ? [{
+      code: "visual_evidence_suspected_missing",
+      criterion: "evidence_sources",
+      detail: "النص يذكر واجهة/تصميم/شاشة بلا visual_required ولا حزمة بصرية؛ معلّمة ناقصة بصريًا. إن كان الحكم على الشكل فأضف سكرين manifest قبل التوزيع، وإلا صرّح أن المهمة نصية."
+    }] : [];
     var evidenceOk = present(p.evidenceSources, 15) &&
       (p.externalActionMode !== "declared" ||
-        /https?:\/\/|مصدر|رسمي|دليل|source|official/i.test(p.evidenceSources));
+        /https?:\/\/|مصدر|رسمي|دليل|source|official/i.test(p.evidenceSources)) &&
+      visualErrors.length === 0;
     check("evidence_sources", evidenceOk,
-      "الأدلة/المصادر مكتوبة؛ الفعل الخارجي يحتاج مصدرًا أو دليلًا خامًا قابلًا للرجوع، أو نفيًا صريحًا للحاجة مع سبب.",
+      visualErrors.length
+        ? visualErrors.map(function (e) { return e.detail; }).join(" ")
+        : "الأدلة/المصادر مكتوبة؛ الفعل الخارجي يحتاج مصدرًا أو دليلًا خامًا قابلًا للرجوع، أو نفيًا صريحًا للحاجة مع سبب. المهمة البصرية تحتاج حزمة سكرين manifest كاملة.",
       true);
+    visualErrors.forEach(function (e) { errors.push(e); });
     check("no_secrets", !hasSecret(p),
       "فحص أنماط مفاتيح وتوكنات وكلمات سر معروفة؛ غياب النمط لا يثبت خلو كل صيغة غريبة، والرئيس يراجع النص.");
     check("stop_conditions",
@@ -400,11 +469,16 @@
     check("no_allow_always", p.noAllowAlwaysAck && !affirmativeAllowAlways,
       "إقرار صريح أن اعتماد Ali لهذه المهمة ونطاقها ونسختها فقط، ولا سماح دائم.");
 
+    // كود البصري أولًا حتى يقرأ الموزع السبب الحقيقي لا معيارًا عامًا.
+    errors = visualErrors.concat(errors.filter(function (e) {
+      return visualErrors.indexOf(e) === -1;
+    }));
     return {
       ok: errors.length === 0,
       proposal: p,
       checks: checks,
       errors: errors,
+      warnings: warnings,
       gateReviewerSeatId: gateReviewerSeatId,
       duplicateFingerprint: fingerprint,
       contentHash: localContentHash(p)
@@ -462,6 +536,10 @@
     seatConnected: seatConnected,
     chooseGateReviewer: chooseGateReviewer,
     validateProposal: validateProposal,
+    normalizeVisualEvidence: normalizeVisualEvidence,
+    visualEvidenceErrors: visualEvidenceErrors,
+    visualSignals: visualSignals,
+    visualManifestText: visualManifestText,
     validatePresidentChecklist: validatePresidentChecklist,
     proposalError: proposalError
   };

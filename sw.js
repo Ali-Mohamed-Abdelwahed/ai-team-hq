@@ -18,7 +18,7 @@
 
 "use strict";
 
-var SHELL_CACHE = "hq-shell-v2";
+var SHELL_CACHE = "hq-shell-v3";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -29,6 +29,7 @@ var SHELL_ASSETS = [
   "./task-workflow.js",
   "./task-evidence.js",
   "./room-memory-context.js",
+  "./visual-evidence.js",
   "./task-proposals.js",
   "./markdown.js",
   "./search.js",

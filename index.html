@@ -219,6 +219,20 @@
             <textarea id="composerText" rows="2" placeholder="اكتب رسالتك... أو اكتب @ واختار مين يرد" aria-autocomplete="list" aria-controls="mentionMenu" aria-expanded="false"></textarea>
             <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="اختر من تريد منشنه" hidden></div>
           </div>
+          <details class="visual-fallback" id="visualFallback">
+            <summary>بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</summary>
+            <div class="visual-fallback-body">
+              <p class="visual-privacy-warning"><b>خصوصية:</b> لا ترفع بنفسك إلا لو Muse وثّق 3 محاولات مختلفة فشلت وطلب سكرينًا محدد الشاشة والـviewport والحالة. قبل الإرسال قص/اخفِ ما خارج نطاق المهمة وأي سر أو نافذة خاصة؛ أي شيء ظاهر في الصورة يصبح جزءًا من السجل.</p>
+              <label>سجل محاولات Muse الفاشلة (سطر لكل محاولة: وقت ISO | الطريقة | السبب)
+                <textarea id="visualAttempts" rows="3" placeholder="2026-12-25T08:40:00+02:00 | live_browser | سبب فشل محدد&#10;2026-12-25T08:42:00+02:00 | local_render | سبب مختلف&#10;2026-12-25T08:44:00+02:00 | private_bucket_upload | سبب ثالث مختلف"></textarea>
+              </label>
+              <label>سكرين fallback: PNG/JPG فقط، حتى 3 صور، كل واحدة ≤5MB بالحجم الأصلي بلا تصغير
+                <input id="visualFiles" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple>
+              </label>
+              <div class="visual-file-list" id="visualFileList" aria-live="polite"></div>
+              <p class="hint visual-upload-status" id="visualUploadStatus" role="status" aria-live="polite">Muse هو الرافع الافتراضي من الصفحة الحية أو render محلي أو صورة أرسلتها أصلًا؛ الرفع اليدوي هنا fallback فقط.</p>
+            </div>
+          </details>
           <div class="composer-actions">
             <button class="btn btn-ghost-light btn-small" id="packetFromMessageBtn" type="button">حزمة تسليم من الرسالة</button>
             <button class="btn btn-report" id="reportBtn" type="button" title="طلب تقرير عن المحادثة السابقة (Alt+T)">📋 طلب تقرير عن المحادثة السابقة</button>
@@ -716,6 +730,7 @@
 <script src="task-workflow.js"></script>
 <script src="task-evidence.js"></script>
 <script src="room-memory-context.js"></script>
+<script src="visual-evidence.js"></script>
 <script src="task-proposals.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
