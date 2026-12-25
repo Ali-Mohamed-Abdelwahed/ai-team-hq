@@ -755,6 +755,7 @@
       $("roomTitle").textContent = room.name;
       $("roomDesc").textContent = room.description || "";
     }
+    updateRoomFilesButton();
   }
 
   // ---------- شرائح الأعضاء وبطاقات الفريق ----------
@@ -1339,6 +1340,79 @@
     return '<div class="artifact-message-card">' +
       '<div class="artifact-message-main"><small>ملف نتيجة مهمة — دوس الاسم للعرض داخل المقر</small>' +
       artifactNameButtonHtml(task, marker) + '</div></div>';
+  }
+  function taskLastActivityHtml(task) {
+    var mod = artifactModule();
+    var activity = mod && mod.taskLastActivity(task);
+    if (!activity) {
+      return '<p class="task-last-activity">آخر نشاط: غير مسجل بتاريخ متاح</p>';
+    }
+    return '<p class="task-last-activity">آخر نشاط: ' +
+      esc(fmtDate(activity.at)) +
+      (activity.label ? ' <span>(' + esc(activity.label) + ')</span>' : "") +
+      "</p>";
+  }
+  function roomArtifactFiles() {
+    var mod = artifactModule();
+    return mod ? mod.roomArtifactFiles(state.tasks, state.messages, state.roomId) : [];
+  }
+  function updateRoomFilesButton() {
+    var btn = $("roomFilesBtn");
+    var count = $("roomFilesCount");
+    if (!btn || !count) return;
+    var files = roomArtifactFiles();
+    count.textContent = files.length ? String(files.length) : "";
+    count.hidden = !files.length;
+    btn.setAttribute("aria-label",
+      "ملفات الغرفة" + (files.length ? "، " + files.length + " ملف نتيجة" : "، لا ملفات نتيجة بعد"));
+  }
+  var roomFilesOpener = null;
+  function renderRoomFiles() {
+    var list = $("roomFilesList");
+    var room = currentRoom();
+    if (!list) return;
+    $("roomFilesTitle").textContent =
+      "ملفات الغرفة" + (room ? " — " + room.name : "");
+    var files = roomArtifactFiles();
+    if (!files.length) {
+      list.innerHTML = '<p class="empty">لا ملفات نتائج مهام في الغرفة دي بعد. لما عضو يسلّم نتيجة بمرجع ونسخة، هتظهر هنا باسم قصير تدوس عليه.</p>';
+      return;
+    }
+    list.innerHTML = files.map(function (file) {
+      return '<button type="button" class="room-file-item" data-artifact-view="' +
+        esc(file.task.id) + '" aria-label="عرض ملف ' + esc(file.name) +
+        "، " + esc(file.statusLabel) + '">' +
+        '<span class="room-file-main"><span class="room-file-name">' +
+        esc(file.name) + '</span>' +
+        '<span class="room-file-meta">' +
+        (file.version ? "النسخة " + esc(file.version) + " · " : "") +
+        esc(file.statusLabel) +
+        (file.lastActivityAt
+          ? " · آخر نشاط " + esc(fmtDate(file.lastActivityAt)) : "") +
+        "</span></span>" +
+        '<span class="room-file-state' + (file.available ? " is-available" : " is-summary") +
+        '">' + (file.available ? "كامل" : "ملخص فقط") + "</span></button>";
+    }).join("");
+  }
+  function openRoomFiles(opener) {
+    var dialog = $("roomFilesDialog");
+    if (!dialog) return;
+    roomFilesOpener = opener || document.activeElement;
+    renderRoomFiles();
+    if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    else if (!dialog.open) dialog.setAttribute("open", "");
+    var first = dialog.querySelector(".room-file-item") || $("roomFilesClose");
+    if (first) first.focus({ preventScroll: true });
+  }
+  function closeRoomFiles() {
+    var dialog = $("roomFilesDialog");
+    if (dialog && dialog.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+    if (roomFilesOpener && roomFilesOpener.focus) {
+      roomFilesOpener.focus({ preventScroll: true });
+    }
   }
   function artifactReviewText(task) {
     if (!task || !task.reviewStatus || task.reviewStatus === "not_started") {
@@ -3142,11 +3216,14 @@
   }
   function renderTasks() {
     updateTasksAccordionCounts();
-    var list = state.tasks.filter(function (t) {
+    var filtered = state.tasks.filter(function (t) {
       return (state.taskStatusFilter === "الكل" || t.status === state.taskStatusFilter) &&
         (state.taskRoomFilter === "الكل" || t.roomId === state.taskRoomFilter) &&
         (state.taskSeatFilter === "الكل" || t.assignee === state.taskSeatFilter);
     });
+    var list = artifactModule()
+      ? artifactModule().sortTasksByLastActivity(filtered)
+      : filtered;
     if (!list.length) {
       $("tasksList").innerHTML = '<p class="empty">لا مهام مطابقة للفلاتر دي. جرّب «كل الغرف» أو غيّر الحالة.</p>';
       return;
@@ -3166,6 +3243,10 @@
         '<div class="task-top"><h3>' + esc(t.title) + "</h3>" +
         '<span>' + (room ? '<span class="room-tag">' + esc(room.name) + "</span> " : "") + statusChip(t.status) + "</span></div>" +
         taskCompactLineHtml(t) +
+        taskLastActivityHtml(t) +
+        (t.artifactRef && artifactModule()
+          ? '<div class="artifact-task-file artifact-task-file-top"><small>الملف:</small>' +
+            artifactNameButtonHtml(t, artifactModule().taskMarker(t)) + "</div>" : "") +
         compactDetailsHtml(
           (t.description ? "<p>" + esc(t.description) + "</p>" : "") +
           (t.criteria ? '<p class="criteria"><b>معايير القبول:</b> ' + esc(t.criteria) + "</p>" : "") +
@@ -3176,9 +3257,6 @@
         '<div class="task-controls">' +
         '<label>مسندة إلى<select data-act="assignee">' + seatOptions(t.assignee, true) + "</select></label>" +
         '<label>الحالة<select data-act="status">' + statusOpts + "</select></label>" +
-        (t.artifactRef && artifactModule()
-          ? '<span class="artifact-task-file"><small>الملف:</small>' +
-            artifactNameButtonHtml(t, artifactModule().taskMarker(t)) + '</span>' : "") +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="packet">حزمة مهمة</button>' +
         '<button type="button" class="btn btn-ghost-light btn-small" data-act="evidence-packet">حزمة مراجعة بالأدلة</button>' +
         "</div></article>";
@@ -5137,6 +5215,19 @@
       assignee: message.senderId, resultSummary: "",
       reviewStatus: "not_started"
     }, viewBtn, message);
+  });
+  $("roomFilesBtn").addEventListener("click", function () {
+    openRoomFiles($("roomFilesBtn"));
+  });
+  $("roomFilesClose").addEventListener("click", closeRoomFiles);
+  $("roomFilesDialog").addEventListener("click", function (e) {
+    if (e.target === $("roomFilesDialog")) closeRoomFiles();
+  });
+  $("roomFilesDialog").addEventListener("close", function () {
+    if (roomFilesOpener && roomFilesOpener.focus &&
+        !$("artifactDialog").open) {
+      roomFilesOpener.focus({ preventScroll: true });
+    }
   });
   $("artifactDialogClose").addEventListener("click", closeArtifactViewer);
   $("artifactDialog").addEventListener("click", function (e) {

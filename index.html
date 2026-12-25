@@ -184,6 +184,7 @@
           <p id="roomDesc"></p>
         </div>
         <span class="chat-head-actions">
+          <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة">📁 ملفات الغرفة <span class="room-files-count" id="roomFilesCount" hidden></span></button>
           <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
           <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
         </span>
@@ -932,6 +933,17 @@
   </div>
   <img id="chatImageFull" alt="الصورة المرفقة مكبرة">
   <p class="hint" id="chatImageMeta"></p>
+</dialog>
+
+<dialog id="roomFilesDialog" class="room-files-dialog" aria-labelledby="roomFilesTitle" aria-describedby="roomFilesHint">
+  <div class="room-files-head">
+    <div>
+      <h3 id="roomFilesTitle">ملفات الغرفة</h3>
+      <p id="roomFilesHint" class="room-files-hint">ملفات نتائج مهام الغرفة الحالية فقط، الأحدث نشاطًا فوق. دوس اسم الملف لعرضه داخل المقر.</p>
+    </div>
+    <button class="btn btn-ghost-light" id="roomFilesClose" type="button" aria-label="إغلاق ملفات الغرفة">إغلاق ✕</button>
+  </div>
+  <div id="roomFilesList" class="room-files-list"></div>
 </dialog>
 
 <dialog id="artifactDialog" class="artifact-dialog" aria-labelledby="artifactDialogTitle" aria-describedby="artifactDialogMeta">

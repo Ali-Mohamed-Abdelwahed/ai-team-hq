@@ -233,6 +233,71 @@
     ].join("\n");
   }
 
+  // آخر نشاط فعلي من timestamps موجودة فعلًا في task object
+  // بعد mapping في store.js. لا نستخدم dueAt/claimExpiresAt لأنهما
+  // موعد مستقبلي/انتهاء قفل، لا نشاط حدث. عند غياب الكل نرجع
+  // null ولا ندّعي تاريخًا.
+  var ACTIVITY_FIELDS = [
+    ["updatedAt", "تحديث"],
+    ["artifactSubmittedAt", "تسليم نتيجة"],
+    ["reviewedAt", "حكم مراجع"],
+    ["approvalDecidedAt", "قرار اعتماد"],
+    ["claimedAt", "استلام مهمة"],
+    ["cancelledAt", "إلغاء"],
+    ["createdAt", "إنشاء"]
+  ];
+  function taskLastActivity(task) {
+    var best = null;
+    ACTIVITY_FIELDS.forEach(function (field) {
+      var raw = task && task[field[0]];
+      var at = Date.parse(raw || "");
+      if (!Number.isFinite(at)) return;
+      if (!best || at > best.timestamp) {
+        best = { at: String(raw), timestamp: at, field: field[0], label: field[1] };
+      }
+    });
+    return best;
+  }
+  function sortTasksByLastActivity(tasks) {
+    return (Array.isArray(tasks) ? tasks : []).map(function (task, index) {
+      var activity = taskLastActivity(task);
+      var created = Date.parse(task && task.createdAt || "");
+      return {
+        task: task, index: index,
+        activityAt: activity ? activity.timestamp : null,
+        createdAt: Number.isFinite(created) ? created : null
+      };
+    }).sort(function (a, b) {
+      if (a.activityAt != null && b.activityAt != null &&
+          a.activityAt !== b.activityAt) return b.activityAt - a.activityAt;
+      if (a.activityAt != null && b.activityAt == null) return -1;
+      if (a.activityAt == null && b.activityAt != null) return 1;
+      if (a.createdAt != null && b.createdAt != null &&
+          a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+      return a.index - b.index;
+    }).map(function (entry) { return entry.task; });
+  }
+  function roomArtifactFiles(tasks, messages, roomId) {
+    var roomTasks = (Array.isArray(tasks) ? tasks : []).filter(function (task) {
+      return task && task.roomId === roomId && text(task.artifactRef);
+    });
+    return sortTasksByLastActivity(roomTasks).map(function (task) {
+      var resolved = resolveArtifact(task, messages);
+      var activity = taskLastActivity(task);
+      return {
+        task: task,
+        name: shortDisplayName(task),
+        version: versionLabel(task),
+        available: !!resolved.available,
+        statusLabel: resolved.available
+          ? "النص الكامل متاح"
+          : "ملخص فقط — النص الكامل غير محفوظ",
+        lastActivityAt: activity ? activity.at : "",
+        lastActivityLabel: activity ? activity.label : ""
+      };
+    });
+  }
+
   var api = {
     parseMarker: parseMarker,
     taskMarker: taskMarker,
@@ -245,7 +310,10 @@
     safeFilename: safeFilename,
     metadataText: metadataText,
     downloadText: downloadText,
-    reattachRequest: reattachRequest
+    reattachRequest: reattachRequest,
+    taskLastActivity: taskLastActivity,
+    sortTasksByLastActivity: sortTasksByLastActivity,
+    roomArtifactFiles: roomArtifactFiles
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   global.HQArtifactViewer = api;

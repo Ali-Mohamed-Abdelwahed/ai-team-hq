@@ -917,6 +917,66 @@ main{padding-top:8px;padding-bottom:8px}
 
 /* ---------- وضوح الواجهة 2026-12-25: الشات أولًا بلا قص صامت ---------- */
 .handle-ltr,.mention-handle{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
+/* v15: ملفات الغرفة ثابتة في رأس الغرفة، وزر ملف المهمة فوق
+   البطاقة، وآخر نشاط واضح. لا ref/digest خام في القائمة. */
+.room-files-btn{min-height:44px;min-width:44px;display:inline-flex;align-items:center;gap:6px}
+.room-files-count{
+  min-width:22px;padding:1px 6px;border-radius:999px;
+  background:rgba(139,92,246,.35);color:#ede9fe;font-weight:800;text-align:center;
+}
+.task-last-activity{margin:6px 0 0;color:var(--muted);font-size:.88rem;line-height:1.55}
+.task-last-activity span{white-space:nowrap}
+.artifact-task-file-top{margin-top:8px}
+.room-files-dialog{
+  width:min(680px,calc(100vw - 24px));max-width:calc(100vw - 24px);
+  max-height:92dvh;overflow:auto;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:16px;
+  background:var(--panel,#171126);color:var(--ink);padding:16px;
+}
+.room-files-dialog::backdrop{background:rgba(0,0,0,.72)}
+.room-files-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.room-files-head h3{margin:0 0 4px;overflow-wrap:anywhere}
+.room-files-head .btn{min-height:44px;min-width:44px;flex:0 0 auto}
+.room-files-hint{margin:0;color:var(--muted);line-height:1.65}
+.room-files-list{display:grid;gap:10px;margin-top:14px}
+.room-file-item{
+  width:100%;min-height:64px;display:flex;align-items:center;
+  justify-content:space-between;gap:12px;padding:10px 12px;
+  border:1px solid rgba(196,181,253,.5);border-radius:12px;
+  background:rgba(139,92,246,.12);color:var(--ink);font:inherit;
+  cursor:pointer;text-align:start;box-sizing:border-box;
+}
+.room-file-item:hover,.room-file-item:focus-visible{
+  background:rgba(139,92,246,.24);outline:2px solid rgba(196,181,253,.85);
+  outline-offset:2px;
+}
+.room-file-main{display:grid;gap:3px;min-width:0}
+.room-file-name{
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-weight:800;color:#ede9fe;
+}
+.room-file-meta{color:var(--muted);font-size:.9rem;line-height:1.55;overflow-wrap:anywhere}
+.room-file-state{
+  flex:0 0 auto;min-height:44px;display:inline-flex;align-items:center;
+  padding:6px 10px;border-radius:999px;font-weight:800;white-space:nowrap;
+}
+.room-file-state.is-available{background:rgba(52,211,153,.16);color:#a7f3d0}
+.room-file-state.is-summary{background:rgba(251,191,36,.16);color:#fde68a}
+@media (max-width:640px){
+  .chat-head{flex-wrap:wrap}
+  .chat-head-actions{order:3;width:100%;justify-content:flex-start;flex-wrap:wrap}
+  .chat-head-actions .btn{min-height:44px;flex:1 1 104px}
+  .room-files-dialog{width:calc(100vw - 16px);max-width:calc(100vw - 16px);padding:12px}
+  .room-files-head{flex-direction:column}
+  .room-files-head .btn{width:100%}
+  .room-file-item{align-items:stretch;flex-direction:column}
+  .room-file-state{justify-content:center;width:100%;box-sizing:border-box}
+}
+@media (max-width:360px){
+  .chat-head-actions .btn{flex-basis:calc(50% - 4px)}
+  .room-files-dialog{padding:10px}
+  .room-file-item{padding:10px}
+}
 .topbar{flex-wrap:nowrap;gap:8px 14px;min-width:0}
 .brand{min-width:0;flex:0 1 auto}
 .brand>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
