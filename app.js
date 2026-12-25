@@ -1352,57 +1352,110 @@
       (activity.label ? ' <span>(' + esc(activity.label) + ')</span>' : "") +
       "</p>";
   }
-  function roomArtifactFiles() {
+  function roomArtifactClassification() {
     var mod = artifactModule();
-    return mod ? mod.roomArtifactFiles(state.tasks, state.messages, state.roomId) : [];
+    if (!mod || !mod.classifyRoomArtifactFiles) {
+      return { roomId: state.roomId, all: [], applied: [],
+        counts: { all: 0, applied: 0 } };
+    }
+    return mod.classifyRoomArtifactFiles(
+      state.tasks, state.messages, state.roomId);
   }
+  var roomFilesOpener = null;
+  var roomFilesTab = "applied";
+  var roomFilesRenderedRoomId = null;
   function updateRoomFilesButton() {
     var btn = $("roomFilesBtn");
     var count = $("roomFilesCount");
     if (!btn || !count) return;
-    var files = roomArtifactFiles();
-    count.textContent = files.length ? String(files.length) : "";
-    count.hidden = !files.length;
+    var classified = roomArtifactClassification();
+    count.textContent = "معتمد " + classified.counts.applied;
+    count.hidden = false;
     btn.setAttribute("aria-label",
-      "ملفات الغرفة" + (files.length ? "، " + files.length + " ملف نتيجة" : "، لا ملفات نتيجة بعد"));
+      "ملفات الغرفة، المعتمد المطبق " + classified.counts.applied +
+      "، كل الملفات " + classified.counts.all);
+    var dialog = $("roomFilesDialog");
+    if (dialog && dialog.open) renderRoomFiles();
   }
-  var roomFilesOpener = null;
+  function roomFileItemHtml(file) {
+    var details = [
+      file.version ? "النسخة " + file.version : "",
+      file.statusLabel,
+      file.newerWarning || "",
+      file.lastActivityAt
+        ? "آخر نشاط " + fmtDate(file.lastActivityAt) : ""
+    ].filter(Boolean).join(" · ");
+    return '<button type="button" class="room-file-item" data-artifact-view="' +
+      esc(file.task.id) + '" aria-label="عرض ملف ' + esc(file.name) +
+      "، " + esc(details) + '">' +
+      '<span class="room-file-main"><span class="room-file-name">' +
+      esc(file.name) + '</span>' +
+      '<span class="room-file-meta">' + esc(details) + "</span></span>" +
+      '<span class="room-file-state is-' + esc(file.state) +
+      (file.available ? " is-available" : " is-summary") + '">' +
+      esc(file.badgeLabel) + "</span></button>";
+  }
+  function selectRoomFilesTab(tab, focusTab) {
+    roomFilesTab = tab === "all" ? "all" : "applied";
+    var appliedTab = $("roomFilesAppliedTab");
+    var allTab = $("roomFilesAllTab");
+    var appliedPanel = $("roomFilesAppliedPanel");
+    var allPanel = $("roomFilesAllPanel");
+    if (!appliedTab || !allTab || !appliedPanel || !allPanel) return;
+    var appliedSelected = roomFilesTab === "applied";
+    appliedTab.setAttribute("aria-selected", appliedSelected ? "true" : "false");
+    allTab.setAttribute("aria-selected", appliedSelected ? "false" : "true");
+    appliedTab.tabIndex = appliedSelected ? 0 : -1;
+    allTab.tabIndex = appliedSelected ? -1 : 0;
+    appliedPanel.hidden = !appliedSelected;
+    allPanel.hidden = appliedSelected;
+    if (focusTab) {
+      (appliedSelected ? appliedTab : allTab).focus({ preventScroll: true });
+    }
+  }
   function renderRoomFiles() {
-    var list = $("roomFilesList");
+    var appliedList = $("roomFilesAppliedList");
+    var allList = $("roomFilesList");
+    var dialog = $("roomFilesDialog");
     var room = currentRoom();
-    if (!list) return;
+    if (!appliedList || !allList) return;
+    if (roomFilesRenderedRoomId !== state.roomId) {
+      roomFilesTab = "applied";
+      roomFilesRenderedRoomId = state.roomId;
+    }
+    var activeInside = dialog && dialog.contains(document.activeElement);
     $("roomFilesTitle").textContent =
       "ملفات الغرفة" + (room ? " — " + room.name : "");
-    var files = roomArtifactFiles();
-    if (!files.length) {
-      list.innerHTML = '<p class="empty">لا ملفات نتائج مهام في الغرفة دي بعد. لما عضو يسلّم نتيجة بمرجع ونسخة، هتظهر هنا باسم قصير تدوس عليه.</p>';
-      return;
+    var classified = roomArtifactClassification();
+    $("roomFilesAppliedCount").textContent =
+      "(" + classified.counts.applied + ")";
+    $("roomFilesAllCount").textContent = "(" + classified.counts.all + ")";
+    appliedList.innerHTML = classified.applied.length
+      ? classified.applied.map(roomFileItemHtml).join("")
+      : '<div class="room-files-empty"><p class="empty">' +
+        "لا نسخة معتمدة مطبقة في الغرفة دي بعد. الدخول هنا يشترط نصًا كاملًا قانونيًا قابلًا للفتح وحكم GO مسجلًا نظاميًا ومطابقًا للمرجع والنسخة والبصمة الحالية؛ الملخص أو الحكم في الشات وحده لا يكفي." +
+        '</p><button type="button" class="btn btn-ghost-light room-files-show-all" ' +
+        'data-room-files-show-all>عرض كل الملفات (' +
+        classified.counts.all + ")</button></div>";
+    allList.innerHTML = classified.all.length
+      ? classified.all.map(roomFileItemHtml).join("")
+      : '<p class="empty">لا ملفات نتائج مهام في الغرفة دي بعد. لما عضو يسلّم نتيجة بمرجع ونسخة، هتظهر هنا باسم قصير وحالة صريحة.</p>';
+    selectRoomFilesTab(roomFilesTab, false);
+    if (dialog && dialog.open && activeInside &&
+        !dialog.contains(document.activeElement)) {
+      selectRoomFilesTab(roomFilesTab, true);
     }
-    list.innerHTML = files.map(function (file) {
-      return '<button type="button" class="room-file-item" data-artifact-view="' +
-        esc(file.task.id) + '" aria-label="عرض ملف ' + esc(file.name) +
-        "، " + esc(file.statusLabel) + '">' +
-        '<span class="room-file-main"><span class="room-file-name">' +
-        esc(file.name) + '</span>' +
-        '<span class="room-file-meta">' +
-        (file.version ? "النسخة " + esc(file.version) + " · " : "") +
-        esc(file.statusLabel) +
-        (file.lastActivityAt
-          ? " · آخر نشاط " + esc(fmtDate(file.lastActivityAt)) : "") +
-        "</span></span>" +
-        '<span class="room-file-state' + (file.available ? " is-available" : " is-summary") +
-        '">' + (file.available ? "كامل" : "ملخص فقط") + "</span></button>";
-    }).join("");
   }
   function openRoomFiles(opener) {
     var dialog = $("roomFilesDialog");
     if (!dialog) return;
     roomFilesOpener = opener || document.activeElement;
+    roomFilesTab = "applied";
+    roomFilesRenderedRoomId = state.roomId;
     renderRoomFiles();
     if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
     else if (!dialog.open) dialog.setAttribute("open", "");
-    var first = dialog.querySelector(".room-file-item") || $("roomFilesClose");
-    if (first) first.focus({ preventScroll: true });
+    selectRoomFilesTab("applied", true);
   }
   function closeRoomFiles() {
     var dialog = $("roomFilesDialog");
@@ -5220,7 +5273,33 @@
     openRoomFiles($("roomFilesBtn"));
   });
   $("roomFilesClose").addEventListener("click", closeRoomFiles);
+  $("roomFilesAppliedTab").addEventListener("click", function () {
+    selectRoomFilesTab("applied", true);
+  });
+  $("roomFilesAllTab").addEventListener("click", function () {
+    selectRoomFilesTab("all", true);
+  });
+  document.querySelector(".room-files-tabs")
+    .addEventListener("keydown", function (e) {
+      var tabs = [$("roomFilesAppliedTab"), $("roomFilesAllTab")];
+      var current = tabs.indexOf(document.activeElement);
+      if (current < 0) return;
+      var next = null;
+      // RTL: السهم الأيسر يتقدم بصريًا للتبويب التالي، والأيمن يرجع.
+      if (e.key === "ArrowLeft") next = (current + 1) % tabs.length;
+      else if (e.key === "ArrowRight") {
+        next = (current - 1 + tabs.length) % tabs.length;
+      } else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabs.length - 1;
+      if (next == null) return;
+      e.preventDefault();
+      selectRoomFilesTab(next === 0 ? "applied" : "all", true);
+    });
   $("roomFilesDialog").addEventListener("click", function (e) {
+    if (e.target.closest("[data-room-files-show-all]")) {
+      selectRoomFilesTab("all", true);
+      return;
+    }
     if (e.target === $("roomFilesDialog")) closeRoomFiles();
   });
   $("roomFilesDialog").addEventListener("close", function () {

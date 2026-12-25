@@ -184,7 +184,7 @@
           <p id="roomDesc"></p>
         </div>
         <span class="chat-head-actions">
-          <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة">📁 ملفات الغرفة <span class="room-files-count" id="roomFilesCount" hidden></span></button>
+          <button class="btn btn-ghost-light btn-small room-files-btn" id="roomFilesBtn" type="button" aria-haspopup="dialog" aria-label="ملفات الغرفة، المعتمد المطبق 0، كل الملفات 0">📁 ملفات الغرفة · <span class="room-files-count" id="roomFilesCount">معتمد 0</span></button>
           <button class="btn btn-ghost-light btn-small" id="stopAgentsBtn" type="button" aria-label="وقف كلام الأعضاء" title="إيقاف محادثة الأعضاء الجارية في الغرفة دي">⏹ وقف كلام الأعضاء</button>
           <button class="btn btn-ghost-light btn-small" id="allReplyBtn" type="button">الكل يرد</button>
         </span>
@@ -939,11 +939,20 @@
   <div class="room-files-head">
     <div>
       <h3 id="roomFilesTitle">ملفات الغرفة</h3>
-      <p id="roomFilesHint" class="room-files-hint">ملفات نتائج مهام الغرفة الحالية فقط، الأحدث نشاطًا فوق. دوس اسم الملف لعرضه داخل المقر.</p>
+      <p id="roomFilesHint" class="room-files-hint">مكانان للغرفة الحالية فقط: المعتمد المطبق للنسخ النهائية الكاملة ذات الحكم المسجل المطابق، وكل الملفات لكل النسخ والحالات. الأحدث نشاطًا فوق، ودوس اسم الملف لعرضه داخل المقر.</p>
     </div>
     <button class="btn btn-ghost-light" id="roomFilesClose" type="button" aria-label="إغلاق ملفات الغرفة">إغلاق ✕</button>
   </div>
-  <div id="roomFilesList" class="room-files-list"></div>
+  <div class="room-files-tabs" role="tablist" aria-label="أماكن ملفات الغرفة">
+    <button class="room-files-tab" id="roomFilesAppliedTab" type="button" role="tab" aria-selected="true" aria-controls="roomFilesAppliedPanel" tabindex="0">المعتمد المطبق <span id="roomFilesAppliedCount">(0)</span></button>
+    <button class="room-files-tab" id="roomFilesAllTab" type="button" role="tab" aria-selected="false" aria-controls="roomFilesAllPanel" tabindex="-1">كل الملفات <span id="roomFilesAllCount">(0)</span></button>
+  </div>
+  <section id="roomFilesAppliedPanel" role="tabpanel" aria-labelledby="roomFilesAppliedTab">
+    <div id="roomFilesAppliedList" class="room-files-list"></div>
+  </section>
+  <section id="roomFilesAllPanel" role="tabpanel" aria-labelledby="roomFilesAllTab" hidden>
+    <div id="roomFilesList" class="room-files-list"></div>
+  </section>
 </dialog>
 
 <dialog id="artifactDialog" class="artifact-dialog" aria-labelledby="artifactDialogTitle" aria-describedby="artifactDialogMeta">

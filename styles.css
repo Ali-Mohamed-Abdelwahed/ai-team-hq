@@ -938,6 +938,26 @@ main{padding-top:8px;padding-bottom:8px}
 .room-files-head h3{margin:0 0 4px;overflow-wrap:anywhere}
 .room-files-head .btn{min-height:44px;min-width:44px;flex:0 0 auto}
 .room-files-hint{margin:0;color:var(--muted);line-height:1.65}
+.room-files-tabs{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+  margin-top:14px;padding:4px;border:1px solid var(--line);
+  border-radius:14px;background:rgba(255,255,255,.04);box-sizing:border-box;
+}
+.room-files-tab{
+  min-height:48px;min-width:44px;padding:8px 10px;border:1px solid transparent;
+  border-radius:10px;background:transparent;color:var(--muted);
+  font:inherit;font-weight:800;cursor:pointer;overflow-wrap:anywhere;
+}
+.room-files-tab[aria-selected="true"]{
+  background:rgba(139,92,246,.28);border-color:rgba(196,181,253,.65);
+  color:#ede9fe;
+}
+.room-files-tab:hover,.room-files-tab:focus-visible{
+  outline:2px solid rgba(196,181,253,.85);outline-offset:2px;
+}
+.room-files-empty{display:grid;gap:10px}
+.room-files-empty .empty{margin:0;line-height:1.75}
+.room-files-show-all{min-height:44px;justify-self:start}
 .room-files-list{display:grid;gap:10px;margin-top:14px}
 .room-file-item{
   width:100%;min-height:64px;display:flex;align-items:center;
@@ -962,6 +982,14 @@ main{padding-top:8px;padding-bottom:8px}
 }
 .room-file-state.is-available{background:rgba(52,211,153,.16);color:#a7f3d0}
 .room-file-state.is-summary{background:rgba(251,191,36,.16);color:#fde68a}
+.room-file-state.is-applied{background:rgba(52,211,153,.22);color:#a7f3d0}
+.room-file-state.is-pending{background:rgba(96,165,250,.18);color:#bfdbfe}
+.room-file-state.is-no_go,.room-file-state.is-cancelled{
+  background:rgba(248,113,113,.18);color:#fecaca;
+}
+.room-file-state.is-superseded,.room-file-state.is-unrecorded,.room-file-state.is-go_incomplete{
+  background:rgba(251,191,36,.16);color:#fde68a;
+}
 @media (max-width:640px){
   .chat-head{flex-wrap:wrap}
   .chat-head-actions{order:3;width:100%;justify-content:flex-start;flex-wrap:wrap}
@@ -971,6 +999,7 @@ main{padding-top:8px;padding-bottom:8px}
   .room-files-head .btn{width:100%}
   .room-file-item{align-items:stretch;flex-direction:column}
   .room-file-state{justify-content:center;width:100%;box-sizing:border-box}
+  .room-files-show-all{justify-self:stretch;width:100%}
 }
 @media (max-width:360px){
   .chat-head-actions .btn{flex-basis:calc(50% - 4px)}

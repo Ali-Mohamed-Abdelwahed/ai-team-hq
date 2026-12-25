@@ -277,25 +277,147 @@
       return a.index - b.index;
     }).map(function (entry) { return entry.task; });
   }
-  function roomArtifactFiles(tasks, messages, roomId) {
+  // عائلة الملف: نفس artifactRef بعد حذف لاحقة نسخة صريحة فقط.
+  // لا ندمج بعنوان متشابه؛ وغياب ref يجعل كل مهمة عائلة وحدها.
+  function artifactFamilyKey(task) {
+    var ref = text(task && task.artifactRef);
+    if (!ref) return "task:" + text(task && task.id);
+    return "ref:" + ref.replace(/[-_:\/]v\d+$/i, "").toLowerCase();
+  }
+  function normalizedDigest(value) {
+    var digest = text(value).toLowerCase();
+    return DIGEST_RE.test(digest) ? digest : "";
+  }
+  function reviewMatchesCurrentArtifact(task) {
+    return !!task &&
+      text(task.reviewedArtifactRef) === text(task.artifactRef) &&
+      text(task.reviewedArtifactVersion) === text(task.artifactVersion) &&
+      !!normalizedDigest(task.artifactDigest) &&
+      normalizedDigest(task.reviewedArtifactDigest) ===
+        normalizedDigest(task.artifactDigest);
+  }
+  function isCancelledTask(task) {
+    var status = text(task && task.status).toLowerCase();
+    return !!(task && task.cancelledAt) ||
+      status === "cancelled" || status === "canceled" ||
+      status === "ملغاة" || status === "ملغية" || status === "ملغي";
+  }
+  function baseArtifactState(task, available) {
+    var reviewStatus = text(task && task.reviewStatus).toLowerCase();
+    if (isCancelledTask(task)) return "cancelled";
+    if (reviewStatus === "no_go") return "no_go";
+    if (reviewStatus === "pending") return "pending";
+    if (reviewStatus === "go" && reviewMatchesCurrentArtifact(task)) {
+      return available ? "eligible" : "go_incomplete";
+    }
+    // GO على نسخة/بصمة مختلفة أو لا حكم مسجل أصلًا: لا يدخل
+    // المعتمد، ولا نستنتج حكمًا من الشات أو العنوان.
+    return "unrecorded";
+  }
+  function stateLabel(state, available) {
+    var label = {
+      applied: "معتمد مطبق",
+      superseded: "مستبدلة بنسخة معتمدة أحدث",
+      pending: "قيد المراجعة",
+      no_go: "NO-GO",
+      cancelled: "ملغية",
+      go_incomplete: "GO مسجل على هذه النسخة",
+      unrecorded: "الحكم غير مسجل نظاميًا على هذه النسخة"
+    }[state] || "الحكم غير مسجل نظاميًا على هذه النسخة";
+    if (!available && state !== "applied") {
+      label += " · ملخص فقط — النص الكامل غير محفوظ";
+    }
+    return label;
+  }
+  function stateBadge(state, available) {
+    if (state === "applied") return "معتمد مطبق";
+    if (state === "superseded") return "مستبدلة";
+    if (state === "pending") return available ? "قيد المراجعة" : "ملخص فقط";
+    if (state === "no_go") return "NO-GO";
+    if (state === "cancelled") return "ملغية";
+    if (state === "go_incomplete") return "ملخص فقط";
+    return available ? "الحكم غير مسجل" : "ملخص فقط";
+  }
+  function newerVersionWarning(entry) {
+    if (!entry) return "";
+    if (entry.state === "pending") return "فيه نسخة أحدث قيد المراجعة";
+    if (entry.state === "no_go") return "فيه نسخة أحدث NO-GO";
+    if (entry.state === "cancelled") return "فيه نسخة أحدث ملغية";
+    if (!entry.available) {
+      return "فيه نسخة أحدث غير مكتملة — النص الكامل غير محفوظ";
+    }
+    return "فيه نسخة أحدث حكمها غير مسجل نظاميًا";
+  }
+  function classifyRoomArtifactFiles(tasks, messages, roomId) {
     var roomTasks = (Array.isArray(tasks) ? tasks : []).filter(function (task) {
       return task && task.roomId === roomId && text(task.artifactRef);
     });
-    return sortTasksByLastActivity(roomTasks).map(function (task) {
+    var all = sortTasksByLastActivity(roomTasks).map(function (task, index) {
       var resolved = resolveArtifact(task, messages);
       var activity = taskLastActivity(task);
+      var available = !!resolved.available;
       return {
         task: task,
+        index: index,
+        familyKey: artifactFamilyKey(task),
         name: shortDisplayName(task),
         version: versionLabel(task),
-        available: !!resolved.available,
-        statusLabel: resolved.available
+        available: available,
+        textStatusLabel: available
           ? "النص الكامل متاح"
           : "ملخص فقط — النص الكامل غير محفوظ",
+        reviewStatus: text(task.reviewStatus).toLowerCase(),
+        reviewMatches: reviewMatchesCurrentArtifact(task),
+        cancelled: isCancelledTask(task),
+        eligibleFinal: false,
+        applied: false,
+        state: baseArtifactState(task, available),
+        statusLabel: "",
+        badgeLabel: "",
+        newerWarning: "",
         lastActivityAt: activity ? activity.at : "",
-        lastActivityLabel: activity ? activity.label : ""
+        lastActivityLabel: activity ? activity.label : "",
+        activityTimestamp: activity ? activity.timestamp : null
       };
     });
+
+    var families = {};
+    all.forEach(function (entry) {
+      if (!families[entry.familyKey]) families[entry.familyKey] = [];
+      families[entry.familyKey].push(entry);
+      entry.eligibleFinal = entry.state === "eligible";
+    });
+    Object.keys(families).forEach(function (familyKey) {
+      var entries = families[familyKey];
+      var applied = entries.filter(function (entry) {
+        return entry.eligibleFinal;
+      })[0] || null;
+      entries.forEach(function (entry) {
+        if (applied && entry === applied) {
+          entry.state = "applied";
+          entry.applied = true;
+          var newer = entries.filter(function (candidate) {
+            return candidate.index < applied.index && candidate !== applied;
+          })[0] || null;
+          entry.newerWarning = newerVersionWarning(newer);
+        } else if (applied && entry.eligibleFinal) {
+          entry.state = "superseded";
+        }
+        entry.statusLabel = stateLabel(entry.state, entry.available);
+        entry.badgeLabel = stateBadge(entry.state, entry.available);
+      });
+    });
+
+    var appliedFiles = all.filter(function (entry) { return entry.applied; });
+    return {
+      roomId: roomId,
+      all: all,
+      applied: appliedFiles,
+      counts: { all: all.length, applied: appliedFiles.length }
+    };
+  }
+  function roomArtifactFiles(tasks, messages, roomId) {
+    return classifyRoomArtifactFiles(tasks, messages, roomId).all;
   }
 
   var api = {
@@ -313,6 +435,9 @@
     reattachRequest: reattachRequest,
     taskLastActivity: taskLastActivity,
     sortTasksByLastActivity: sortTasksByLastActivity,
+    artifactFamilyKey: artifactFamilyKey,
+    reviewMatchesCurrentArtifact: reviewMatchesCurrentArtifact,
+    classifyRoomArtifactFiles: classifyRoomArtifactFiles,
     roomArtifactFiles: roomArtifactFiles
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
