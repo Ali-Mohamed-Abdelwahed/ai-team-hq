@@ -503,6 +503,157 @@
       .some(function (type) { return String(type) === "Files"; });
   }
 
+  // ---------- سطر الاستلام النظامي لكل مرفق ولكل عضو ----------
+  // مصدره النظام/الخادم/الhook وحده، لا نص يكتبه العضو. الحالة
+  // تصف قناة التسليم فقط ولا تدّعي رؤية أو قراءة: إثبات الرؤية
+  // يبقى رد العضو بتفصيلة من المحتوى + filename. الحالات المخزنة
+  // في message_deliveries.attachment_receipts هي الخمس الأولى
+  // بعد pending؛ وpending/unconnected/no_record مشتقة في العرض:
+  // صف جديد بلا حدث = بانتظار، تسليم unconnected = غير متصل،
+  // وصف قديم attachment_receipts=null = لا سجل قبل تفعيل السطر.
+  var RECEIPT_LABELS = {
+    pending: "بانتظار التسليم",
+    email_attached: "أُرسل كمرفق إيميل",
+    inline: "أُدرج inline في طلب Gemini",
+    declared_not_delivered: "مُعلن غير مُسلَّم",
+    manifest_only: "manifest فقط — لم يستلم الملف",
+    downloaded_verified: "نزّله Muse وتحقق من البصمة",
+    failed: "فشل التسليم",
+    unconnected: "غير متصل — لم يصله شيء",
+    no_record: "لا سجل استلام نظامي — قبل تفعيل السطر",
+    no_delivery: "لا صف تسليم ظاهر بعد"
+  };
+  var RECEIPT_TERMINAL = {
+    email_attached: true, inline: true, declared_not_delivered: true,
+    manifest_only: true, downloaded_verified: true
+  };
+  // الحالات التي يجوز لكل كرسي تسجيلها عن تسليمه هو فقط عبر
+  // الجسر؛ Gemini يسجل من dispatch الخادمي لا من كرسي عميل،
+  // فلا حالة inline/declared تُقبل من أي سر كرسي.
+  var RECEIPT_STATUSES_BY_SEAT = {
+    muse: ["downloaded_verified", "failed"],
+    instinct: ["email_attached", "failed"],
+    "instinct-2": ["email_attached", "failed"],
+    antigravity: ["manifest_only", "failed"]
+  };
+  function receiptEntryFor(delivery, sha256) {
+    var list = delivery && delivery.attachmentReceipts;
+    if (!Array.isArray(list)) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].sha256 === sha256) return list[i];
+    }
+    return null;
+  }
+  // حالة مرفق واحد عند عضو واحد كما تُعرض، من صف التسليم وحده.
+  function receiptStateFor(delivery, attachment) {
+    var sha256 = attachment && attachment.sha256;
+    if (!delivery) return { status: "no_delivery", entry: null };
+    if (delivery.status === "unconnected") {
+      return { status: "unconnected", entry: null };
+    }
+    var entry = receiptEntryFor(delivery, sha256);
+    if (entry && RECEIPT_LABELS[entry.status]) {
+      return { status: entry.status, entry: entry };
+    }
+    if (delivery.attachmentReceipts == null) {
+      return { status: "no_record", entry: null };
+    }
+    return { status: "pending", entry: null };
+  }
+  // سطر واحد لكل مرفق يلخص الأعضاء + تفاصيل لكل عضو للطي.
+  // recipients: [{id, name}] بترتيب العرض، deliveries: صفوف
+  // الرسالة بصيغة الواجهة (seatId/attachmentReceipts).
+  function summarizeReceipts(attachments, recipients, deliveries) {
+    var bySeat = {};
+    (deliveries || []).forEach(function (d) { bySeat[d.seatId] = d; });
+    return (attachments || []).map(function (attachment) {
+      var members = (recipients || []).map(function (recipient) {
+        var state = receiptStateFor(bySeat[recipient.id], attachment);
+        return {
+          seatId: recipient.id,
+          name: recipient.name || recipient.id,
+          status: state.status,
+          label: RECEIPT_LABELS[state.status] || state.status,
+          entry: state.entry
+        };
+      });
+      return {
+        attachment: attachment,
+        members: members,
+        line: members.map(function (m) {
+          return m.name + ": " + m.label;
+        }).join(" · ")
+      };
+    });
+  }
+  // دمج أحداث نظامية في قائمة receipts صف تسليم واحد. الاسم
+  // والحجم يُنسخان من manifest الرسالة لا من ادعاء المسجل،
+  // والوقت وقت الخادم الممرر. حدث نهائي ناجح لا يُستبدل بفشل
+  // لاحق ولا بنجاح مختلف (يُحتفظ بالأول ويُعلن kept)، وفشل
+  // سابق يجوز أن يعلوه نجاح إعادة محاولة. حدث ببصمة خارج
+  // manifest الرسالة يُرفض وحده ولا يفسد بقية الأحداث.
+  function mergeReceiptEntries(existing, events, manifestAttachments,
+      recordedBy, recordedAtIso) {
+    var manifestByDigest = {};
+    (manifestAttachments || []).forEach(function (a) {
+      if (a && a.sha256) manifestByDigest[a.sha256] = a;
+    });
+    var merged = Array.isArray(existing) ? existing.slice() : [];
+    var results = [];
+    (events || []).forEach(function (event) {
+      var sha256 = String((event && event.sha256) || "");
+      var status = String((event && event.status) || "");
+      var attachment = manifestByDigest[sha256];
+      if (!attachment) {
+        results.push({ sha256: sha256, status: status,
+          outcome: "rejected_unknown_attachment" });
+        return;
+      }
+      if (!RECEIPT_TERMINAL[status] && status !== "failed") {
+        results.push({ sha256: sha256, status: status,
+          outcome: "rejected_unknown_status" });
+        return;
+      }
+      var at = -1;
+      for (var i = 0; i < merged.length; i++) {
+        if (merged[i] && merged[i].sha256 === sha256) { at = i; break; }
+      }
+      var current = at === -1 ? null : merged[at];
+      if (current && RECEIPT_TERMINAL[current.status] &&
+          current.status !== status) {
+        results.push({ sha256: sha256, status: status,
+          outcome: "kept_existing", keptStatus: current.status });
+        return;
+      }
+      var entry = {
+        sha256: sha256,
+        filename: String(attachment.filename ||
+          String(attachment.ref || attachment.screenshot_ref || "")
+            .split("/").pop() || "attachment"),
+        size_bytes: Number(attachment.size_bytes) || null,
+        status: status,
+        recorded_at: recordedAtIso,
+        recorded_by: String(recordedBy || "system"),
+        detail: text(event && event.detail, 200)
+      };
+      if (event && event.evidence_ref) {
+        entry.evidence_ref = text(event.evidence_ref, 120);
+      }
+      if (at === -1) merged.push(entry); else merged[at] = entry;
+      results.push({ sha256: sha256, status: status, outcome: "recorded" });
+    });
+    // ترتيب ثابت بترتيب manifest حتى لا يقفز السطر بين التحديثات.
+    var order = {};
+    (manifestAttachments || []).forEach(function (a, i) {
+      if (a && a.sha256) order[a.sha256] = i;
+    });
+    merged.sort(function (a, b) {
+      return (order[a.sha256] == null ? 99 : order[a.sha256]) -
+        (order[b.sha256] == null ? 99 : order[b.sha256]);
+    });
+    return { receipts: merged, results: results };
+  }
+
   function shortDigest(sha256) {
     var hex = String(sha256 || "").replace(/^sha256:/, "");
     return hex ? "sha256:" + hex.slice(0, 12) + "…" : "";
@@ -528,6 +679,12 @@
     clipboardImageFiles: clipboardImageFiles,
     droppedFiles: droppedFiles,
     isFileDrag: isFileDrag,
+    RECEIPT_LABELS: RECEIPT_LABELS,
+    RECEIPT_TERMINAL: RECEIPT_TERMINAL,
+    RECEIPT_STATUSES_BY_SEAT: RECEIPT_STATUSES_BY_SEAT,
+    receiptStateFor: receiptStateFor,
+    summarizeReceipts: summarizeReceipts,
+    mergeReceiptEntries: mergeReceiptEntries,
     shortDigest: shortDigest,
     humanSize: humanSize
   };

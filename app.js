@@ -55,6 +55,8 @@
     taskProposals: [], taskProposalsAvailable: true, taskProposalsError: "",
     taskProposalEvidence: [], taskProposalEvidenceAvailable: true,
     taskProposalEvidenceError: "",
+    suggestionRequests: [], suggestionRequestsAvailable: true,
+    suggestionRequestsError: "",
     roomId: "general", tab: null,
     taskStatusFilter: "الكل", taskRoomFilter: "general", taskSeatFilter: "الكل",
     responseRoomFilter: "الكل", logRoomFilter: "الكل"
@@ -1451,14 +1453,47 @@
   }
 
   function chatAttachModule() { return window.HQChatAttachments || null; }
+  // حالة مرفقات عابرة خارج tray: نجاح/إضافة يختفي وحده بعد
+  // ثوانٍ فلا يبقى سطر أخضر دائم، والخطأ يبقى حتى يتصرف Ali.
+  // أثناء الإرسال الحالة ثابتة لأنها مؤشر التقدم الوحيد.
+  var chatAttachSending = false;
+  var composerSendInFlight = false;
+  var chatAttachStatusTimer = null;
   function setChatAttachStatus(message, isError) {
     var el = $("chatAttachStatus");
     if (!el) return;
+    if (chatAttachStatusTimer) {
+      clearTimeout(chatAttachStatusTimer);
+      chatAttachStatusTimer = null;
+    }
     el.textContent = message || "";
+    el.hidden = !message;
     el.classList.toggle("is-error", !!isError);
     el.classList.toggle("is-success", !!message && !isError);
+    el.classList.toggle("is-sending", !!message && chatAttachSending);
+    if (message && !isError && !chatAttachSending) {
+      chatAttachStatusTimer = setTimeout(function () {
+        chatAttachStatusTimer = null;
+        if (!chatAttachSending) setChatAttachStatus("");
+      }, 2800);
+    }
   }
-  function inspectChatFile(file) {
+  function setChatAttachSending(active, sendButton) {
+    chatAttachSending = !!active;
+    var tray = $("chatAttachTray");
+    if (tray) {
+      tray.classList.toggle("is-sending", chatAttachSending);
+      tray.setAttribute("aria-busy", chatAttachSending ? "true" : "false");
+    }
+    if (sendButton) sendButton.disabled = chatAttachSending;
+    var attachButton = $("chatAttachBtn");
+    if (attachButton) attachButton.disabled = chatAttachSending;
+    var fileInput = $("chatAttachFiles");
+    if (fileInput) fileInput.disabled = chatAttachSending;
+    document.querySelectorAll("[data-chat-attach-remove]").forEach(
+      function (btn) { btn.disabled = chatAttachSending; });
+  }
+  function inspectChatFile(file, sourceKind) {
     return file.arrayBuffer().then(function (buffer) {
       var mod = chatAttachModule();
       if (!mod) throw new Error("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء.");
@@ -1479,6 +1514,11 @@
           filename: file.name, kind: info.kind, mimeType: info.mime,
           ext: info.ext, sizeBytes: file.size, sha256: "sha256:" + hex,
           width: null, height: null, durationSeconds: null,
+          // مصدر الإضافة يحدد تأكيد الغرفة قبل الإرسال: صورة
+          // ملصوقة Ctrl+V وحدها تستوجبه، لا اختيار ملف عادي
+          // ولا سحب وإفلات ولا رسالة نصية.
+          sourceKind: sourceKind || "picker",
+          pastedScreenshot: sourceKind === "paste" && info.kind === "image",
           capturedAt: new Date(file.lastModified || Date.now()).toISOString()
         };
         if (info.kind === "image") {
@@ -1541,33 +1581,50 @@
     if (!tray || !box) return;
     tray.hidden = !chatSelections.length;
     var mod = chatAttachModule();
+    var summary = $("chatAttachSummary");
+    if (summary) {
+      var total = chatSelections.reduce(function (sum, item) {
+        return sum + item.sizeBytes;
+      }, 0);
+      summary.textContent = chatSelections.length
+        ? chatSelections.length + "/3 · " +
+          (mod ? mod.humanSize(total) : total + "B")
+        : "";
+    }
     box.innerHTML = chatSelections.map(function (item, index) {
       var preview = item.kind === "image"
         ? '<img class="chat-attach-thumb" src="' + esc(item.previewUrl) +
           '" alt="معاينة ' + esc(item.filename) + '">'
         : item.kind === "video"
-          ? '<video class="chat-attach-thumb" src="' + esc(item.previewUrl) +
+          ? '<span class="chat-attach-videowrap"><video class="chat-attach-thumb" src="' +
+            esc(item.previewUrl) +
             '" controls preload="metadata" aria-label="معاينة فيديو ' +
-            esc(item.filename) + '"></video>'
+            esc(item.filename) + '"></video></span>'
           : '<div class="chat-attach-fileicon" aria-hidden="true">.' +
             esc(item.ext.toUpperCase()) + '</div>';
       var dims = item.width && item.height
-        ? item.width + "×" + item.height + "px" : "";
+        ? item.width + "×" + item.height : "";
       var duration = item.durationSeconds != null
-        ? "مدة " + item.durationSeconds + " ثانية" : "";
+        ? item.durationSeconds + " ث" : "";
       var kindLabel = item.kind === "image" ? "صورة"
         : item.kind === "video" ? "فيديو" : "ملف";
-      return '<article class="chat-attach-card">' + preview +
-        '<div class="chat-attach-meta"><b dir="ltr">' + esc(item.filename) + '</b>' +
-        '<p>' + kindLabel + " · " + esc(item.mimeType) + " · " +
-        esc(mod ? mod.humanSize(item.sizeBytes) : item.sizeBytes + "B") +
-        (dims ? " · " + dims : "") + (duration ? " · " + duration : "") +
-        ' · أصل بلا تصغير</p>' +
-        '<p class="visual-digest" dir="ltr" title="' + esc(item.sha256) + '">' +
-        esc(mod ? mod.shortDigest(item.sha256) : item.sha256) + '</p></div>' +
-        '<button type="button" class="btn btn-ghost-light btn-small chat-attach-remove" ' +
+      var meta = [kindLabel,
+        mod ? mod.humanSize(item.sizeBytes) : item.sizeBytes + "B",
+        dims, duration].filter(Boolean).join(" · ");
+      // البصمة الكاملة في title فقط؛ المعاينة اليومية نظيفة.
+      return '<article class="chat-attach-card" title="' +
+        esc(item.filename + " · " + item.mimeType + " · " + item.sha256) +
+        '">' + preview +
+        '<div class="chat-attach-meta"><b dir="ltr" title="' +
+        esc(item.filename) + '">' + esc(item.filename) + '</b>' +
+        '<p>' + esc(meta) +
+        (item.pastedScreenshot
+          ? ' <span class="chat-attach-source">لصق Ctrl+V</span>' : "") +
+        '</p></div>' +
+        '<button type="button" class="chat-attach-remove" ' +
         'data-chat-attach-remove="' + index + '" aria-label="حذف المرفق ' +
-        esc(item.filename) + '">حذف</button></article>';
+        esc(item.filename) + '" title="حذف المرفق"' +
+        (chatAttachSending ? " disabled" : "") + '>✕</button></article>';
     }).join("");
   }
   function clearChatSelections() {
@@ -1577,8 +1634,36 @@
     chatSelections = [];
     if ($("chatAttachFiles")) $("chatAttachFiles").value = "";
     renderChatSelections();
+    setChatAttachStatus("");
   }
-  function buildChatManifest(refs, text, room) {
+  // مسح لحظة تسجيل الرسالة نفسها، لا بعد خطوات المتابعة
+  // (توجيه/سجل/refresh/Gemini) التي قد تبطئ أو تفشل فيبقى
+  // السكرين في composer قابلًا لإعادة إرسال بالخطأ رغم أن
+  // الرسالة اتسجلت. يمسح عناصر اللقطة المرسلة وحدها بهويتها،
+  // ويحرر object URLs، ولا يمس نصًا جديدًا كتبه Ali أثناء
+  // الرفع إن اختلف عن النص المرسل.
+  function clearSentChatSelections(sentItems, sentText, localOnly) {
+    var sent = sentItems || [];
+    sent.forEach(function (item) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+    chatSelections = chatSelections.filter(function (item) {
+      return sent.indexOf(item) === -1;
+    });
+    if ($("chatAttachFiles")) $("chatAttachFiles").value = "";
+    renderChatSelections();
+    var composer = $("composerText");
+    if (composer && composer.value.trim() === String(sentText || "").trim()) {
+      composer.value = "";
+      closeMentionMenu();
+      renderRecipientsPreview();
+    }
+    setChatAttachStatus(localOnly
+      ? "اتسجلت الرسالة محليًا بmanifest فقط واتشالت من المسودة؛ الوضع المحلي لا bucket خاص فيه ولا توصيل مرفق مثبت لعضو."
+      : "اترسلت الرسالة والمرفقات ✓", !!localOnly);
+    if (composer) composer.focus({ preventScroll: true });
+  }
+  function buildChatManifest(refs, text, room, items) {
     var mod = chatAttachModule();
     if (!mod) return { manifest: null, errors: [{
       code: "chat_attachments_module_missing",
@@ -1587,7 +1672,7 @@
     var manifest = mod.buildChatManifest({
       roomName: room ? room.name : state.roomId,
       text: text,
-      items: chatSelections.map(function (item, index) {
+      items: (items || chatSelections).map(function (item, index) {
         return {
           ref: refs && refs[index] ? refs[index]
             : "hq-visual:messages/pending/" + item.sha256.slice(7) + "." + item.ext,
@@ -1874,6 +1959,57 @@
     return '<div class="delivery-chips" aria-label="حالة تسليم الرسالة لكل مستلم">' +
       chips.join("") + "</div>";
   }
+  // سطر الاستلام النظامي: سطر مختصر واحد لكل مرفق يلخص حالة
+  // تسليمه عند كل مستقبل، والتفاصيل (وقت الحدث النظامي وسببه
+  // الآمن ومن سجله) مطوية. المصدر أحداث خادم/hook مسجلة في
+  // صف التسليم، لا نص العضو؛ والحالة قناة تسليم فقط ولا تعني
+  // أن العضو شاهد أو قرأ — الإثبات رده بتفصيلة محتوى. رسالة
+  // قديمة بلا سجل تظهر «لا سجل استلام نظامي — قبل تفعيل
+  // السطر» ولا يُخترع لها نجاح، ورسالة بلا مستقبلين لا سطر لها.
+  function attachmentReceiptsHtml(m) {
+    var manifest = manifestForMessage(m);
+    if (!manifest || !manifest.attachments ||
+        !manifest.attachments.length) return "";
+    var recipientIds = (m.recipients || []).filter(function (id) {
+      return id && id !== m.senderId;
+    });
+    if (!recipientIds.length) return "";
+    var mod = chatAttachModule();
+    if (!mod || !mod.summarizeReceipts) return "";
+    var recipients = recipientIds.map(function (id) {
+      var seat = seatById(id);
+      return { id: id, name: seat ? seat.name : id };
+    });
+    var rows = state.deliveries.filter(function (d) {
+      return d.messageId === m.id;
+    });
+    var summaries = mod.summarizeReceipts(
+      manifest.attachments, recipients, rows);
+    return summaries.map(function (summary) {
+      var a = summary.attachment;
+      var details = summary.members.map(function (member) {
+        var entry = member.entry;
+        var when = entry && entry.recorded_at
+          ? " · " + fmtDate(entry.recorded_at) : "";
+        var detail = entry && entry.detail
+          ? " · " + esc(entry.detail) : "";
+        var by = entry && entry.recorded_by
+          ? " · سجّله النظام (" + esc(entry.recorded_by) + ")" : "";
+        return '<li><b>' + esc(member.name) + "</b>: " +
+          esc(member.label) + when + detail + by + "</li>";
+      }).join("");
+      return '<details class="attach-receipt">' +
+        '<summary><span class="attach-receipt-tag">استلام نظامي</span> ' +
+        '<b dir="ltr">' + esc(a.filename || "مرفق") + "</b> · " +
+        esc(mod.humanSize(a.size_bytes)) + ' · <code dir="ltr" title="' +
+        esc(a.sha256 || "") + '">' + esc(mod.shortDigest(a.sha256)) +
+        "</code> — " + esc(summary.line) + "</summary>" +
+        "<ul>" + details + "</ul>" +
+        '<p class="hint">سطر مولّد من النظام لكل مرفق وعضو، وحالة ' +
+        "التسليم وحدها لا تعني أن العضو شاهد أو قرأ؛ الإثبات رده " +
+        "بتفصيلة من المحتوى مع اسم الملف.</p></details>";
+    }).join("");
+  }
   function renderMessages(scrollBottom) {
     var box = $("messages");
     var prevTop = box.scrollTop;
@@ -1937,6 +2073,7 @@
         messageAttachmentsHtml(m) +
         messageVisualHtml(m.body) +
         deliveryChipsHtml(m) +
+        attachmentReceiptsHtml(m) +
         '<div class="msg-meta"><time>' + esc(fmtDate(m.createdAt)) + "</time>" +
         (m.routingStatus ? '<span class="routing-chip">' + esc(m.routingStatus) + "</span>" : "") +
         (m.senderType === "ali"
@@ -2433,7 +2570,63 @@
       '<p class="hint">«اعتمد مرة» يغطي النطاق المكتوب في التفاصيل ونسخته فقط. أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>' +
       "</article>";
   }
+
+  // لوحة المهام أكورديون 3 أقسام: إنشاء المهمة هو الأساس والمفتوح
+  // افتراضيًا، وفتح قسم يقفل السابق تلقائيًا فلا زحمة ولا نزول طويل.
+  // العدّادات من بيانات المهام/المقترحات الحالية نفسها، بلا أرقام مخترعة.
+  var TASKS_ACC_SECTIONS = ["create", "work", "proposals"];
+  function tasksAccordionCounts(tasks, proposals, suggestions) {
+    var allTasks = Array.isArray(tasks) ? tasks : [];
+    var allProposals = Array.isArray(proposals) ? proposals : [];
+    var allSuggestions = Array.isArray(suggestions) ? suggestions : [];
+    var runningStatuses = ["جديدة", "مسندة", "قيد التنفيذ", "بانتظار الرد"];
+    return {
+      pendingApproval: allTasks.filter(function (t) {
+        return t.approvalStatus === "pending";
+      }).length,
+      running: allTasks.filter(function (t) {
+        return runningStatuses.indexOf(t.status) !== -1 &&
+          t.approvalStatus !== "pending";
+      }).length,
+      awaitingAli: allProposals.filter(function (p) {
+        return p.status === "awaiting_ali";
+      }).length + allSuggestions.filter(function (r) {
+        return r.status === "awaiting_ali";
+      }).length,
+      awaitingPresident: allProposals.filter(function (p) {
+        return p.status === "awaiting_president";
+      }).length + allSuggestions.filter(function (r) {
+        return r.status === "awaiting_president";
+      }).length
+    };
+  }
+  function updateTasksAccordionCounts() {
+    var counts = tasksAccordionCounts(state.tasks, state.taskProposals, state.suggestionRequests);
+    var work = $("tasksAccWorkCount");
+    if (work) work.textContent = "مستني اعتمادك: " + counts.pendingApproval +
+      " · جارية: " + counts.running;
+    var proposals = $("tasksAccProposalsCount");
+    if (proposals) proposals.textContent = counts.awaitingAli
+      ? "مستني قرارك: " + counts.awaitingAli +
+        " · عند الرئيس: " + counts.awaitingPresident
+      : "منتظرة: " + counts.awaitingPresident;
+    return counts;
+  }
+  function openTasksSection(name) {
+    if (TASKS_ACC_SECTIONS.indexOf(name) === -1) name = "create";
+    TASKS_ACC_SECTIONS.forEach(function (key) {
+      var btn = document.querySelector('[data-tasks-acc="' + key + '"]');
+      var body = btn && document.getElementById(btn.getAttribute("aria-controls"));
+      var item = btn && btn.closest("[data-tasks-section]");
+      var open = key === name;
+      if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (body) body.hidden = !open;
+      if (item) item.classList.toggle("is-open", open);
+    });
+    return name;
+  }
   function renderApprovalInbox() {
+    updateTasksAccordionCounts();
     var pending = state.tasks.filter(function (t) { return t.approvalStatus === "pending"; });
     updateTaskDecisionBadge();
     var count = $("approvalInboxCount");
@@ -2475,15 +2668,17 @@
     var pendingProposals = (state.taskProposals || []).filter(function (p) {
       return p.status === "awaiting_ali";
     }).length;
-    var total = pendingTasks + pendingProposals;
+    var pendingSuggestions = (state.suggestionRequests || []).filter(function (r) {
+      return r.status === "awaiting_ali";
+    }).length;
+    var total = pendingTasks + pendingProposals + pendingSuggestions;
     var badge = $("taskApprovalBadge");
     if (badge) {
       badge.hidden = total === 0;
       badge.textContent = total;
-      badge.title = pendingProposals
-        ? pendingTasks + " بطاقة اعتماد مهمة و" + pendingProposals +
-          " اقتراح مرّره الرئيس ومستني مراجعتك"
-        : pendingTasks + " بطاقة اعتماد مهمة بانتظارك";
+      badge.title = pendingTasks + " بطاقة اعتماد مهمة و" + pendingProposals +
+        " اقتراح مهمة و" + pendingSuggestions +
+        " اقتراح تعديل مستنية قرارك";
     }
   }
   function proposalCheckStatusLabel(status) {
@@ -2684,6 +2879,7 @@
       actions + '</article>';
   }
   function renderProposalInboxes() {
+    updateTasksAccordionCounts();
     var proposals = state.taskProposals || [];
     var ali = proposals.filter(function (p) { return p.status === "awaiting_ali"; });
     var president = proposals.filter(function (p) {
@@ -2763,6 +2959,7 @@
       "</form></details>";
   }
   function renderTasks() {
+    updateTasksAccordionCounts();
     var list = state.tasks.filter(function (t) {
       return (state.taskStatusFilter === "الكل" || t.status === state.taskStatusFilter) &&
         (state.taskRoomFilter === "الكل" || t.roomId === state.taskRoomFilter) &&
@@ -2813,7 +3010,7 @@
       return state.responseRoomFilter === "الكل" || r.roomId === state.responseRoomFilter;
     });
     if (!list.length) {
-      $("responsesList").innerHTML = '<p class="empty">لا ردود هنا بعد. سلّم حزمة لأي عضو، والصق رده فوق، واضغط «فحص الردود» لدمجه في شات غرفته.</p>';
+      $("responsesList").innerHTML = '<p class="empty">لا ردود خارجية محفوظة هنا بعد. الصق رد عضو غير متصل أو ردًا وصلك خارج المقر فوق، ثم اضغط «فحص الردود» لدمجه في شات غرفته؛ الاعتماد قرار منفصل.</p>';
       return;
     }
     $("responsesList").innerHTML = list.map(function (r) {
@@ -2854,69 +3051,657 @@
   }
 
   // ---------- ذاكرة الغرفة الموثقة ----------
-  // مقترحات الأعضاء أولًا باعتماد/رفض Ali، ثم المعتمد مجمعًا بالنوع.
-  // المعتمد وحده يدخل سياق صحيان الأعضاء؛ المرفوض يبقى سجلًا مخفيًا.
+  // بوابة Muse الرئيس: اقتراح الفريق pending_president لمراجعة
+  // المصدر والتكرار والتعارض والصياغة والاستحقاق، ولا يصل Ali كطلب
+  // قرار إلا pending_ali بعد تمرير Muse بملحوظة وتوصية. اقتراح
+  // Muse نفسه pending_ali مباشرة موسومًا بلا مراجعة رئيس، فلا
+  // مراجعة ذاتية. رفض Muse president_rejected بسجل شفاف، ورفض
+  // Ali ali_rejected. approved وحده يدخل سياق الأعضاء، والسؤال
+  // المفتوح المعتمد يبقى غير محسوم. قرار Ali الصريح يسجل مباشرة
+  // approved بمصدر موثق، فلا نموذج إضافة في اللوحة أصلًا.
   var MEMORY_KINDS = {
     decision: { label: "قرار", group: "قرارات معتمدة" },
     fact: { label: "حقيقة", group: "حقائق معتمدة" },
-    open_question: { label: "سؤال مفتوح", group: "أسئلة مفتوحة" }
+    open_question: { label: "سؤال مفتوح — غير محسوم", group: "أسئلة مفتوحة" }
   };
+  var MEMORY_ACC_SECTIONS = ["pending", "approved", "president"];
+  var memorySection = "approved";
+  var memorySectionTouched = false;
+  var memoryAwaitingInitialLoad = false;
+  var memoryRenderedRoomId = null;
+  var memoryKindFilter = "all";
+  var memoryExpandedIds = {};
+
+  // توافق عرضي قبل ترحيل SQL: proposed القديم من الفريق لم يمر على
+  // الرئيس فيُعرض عند Muse لا كطلب قرار Ali، ومن Muse يصل Ali بلا
+  // ادعاء مراجعة. rejected القديم كان رفض Ali من الواجهة وحدها.
+  function memoryEffectiveStatus(m) {
+    if (!m) return "";
+    if (m.status === "proposed") {
+      return m.proposedBy === "muse" ? "pending_ali" : "pending_president";
+    }
+    if (m.status === "rejected") return "ali_rejected";
+    return m.status || "";
+  }
+  function memoryAccordionCounts(items) {
+    var all = Array.isArray(items) ? items : [];
+    function countStatus(status) {
+      return all.filter(function (m) {
+        return memoryEffectiveStatus(m) === status;
+      }).length;
+    }
+    var approved = all.filter(function (m) {
+      return memoryEffectiveStatus(m) === "approved";
+    });
+    var presidentRejected = countStatus("president_rejected");
+    var aliRejected = countStatus("ali_rejected");
+    return {
+      pendingAli: countStatus("pending_ali"),
+      pendingPresident: countStatus("pending_president"),
+      presidentRejected: presidentRejected,
+      aliRejected: aliRejected,
+      rejected: presidentRejected + aliRejected,
+      approved: approved.length,
+      decision: approved.filter(function (m) { return m.kind === "decision"; }).length,
+      fact: approved.filter(function (m) { return m.kind === "fact"; }).length,
+      open_question: approved.filter(function (m) {
+        return m.kind === "open_question";
+      }).length
+    };
+  }
+  function memoryDefaultSection(counts) {
+    return counts && counts.pendingAli > 0 ? "pending" : "approved";
+  }
+  function openMemorySection(name, touched) {
+    if (MEMORY_ACC_SECTIONS.indexOf(name) === -1) name = "approved";
+    memorySection = name;
+    if (touched) memorySectionTouched = true;
+    MEMORY_ACC_SECTIONS.forEach(function (key) {
+      var btn = document.querySelector('[data-memory-acc="' + key + '"]');
+      var body = btn && document.getElementById(btn.getAttribute("aria-controls"));
+      var item = btn && btn.closest("[data-memory-section]");
+      var open = key === name;
+      if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (body) body.hidden = !open;
+      if (item) item.classList.toggle("is-open", open);
+    });
+    return name;
+  }
+  function resetMemoryPanelForRoom() {
+    memorySectionTouched = false;
+    memoryKindFilter = "all";
+    memoryExpandedIds = {};
+    var items = (state.roomMemory || []).filter(function (m) {
+      return m.roomId === state.roomId;
+    });
+    openMemorySection(memoryDefaultSection(memoryAccordionCounts(items)), false);
+  }
+  function memoryBodyIsLong(body) {
+    var text = String(body || "");
+    return text.length > 220 || text.split(/\r?\n/).length > 3;
+  }
+  function memoryStatusBadgeHtml(m) {
+    var status = memoryEffectiveStatus(m);
+    if (status === "pending_ali" && m.proposedBy === "muse" &&
+        !m.presidentReviewedAt) {
+      return '<span class="chip resp-new">من Muse — بلا مراجعة رئيس</span>';
+    }
+    if (status === "pending_ali") {
+      return '<span class="chip resp-new">مرّره Muse — مستني قرارك</span>';
+    }
+    if (status === "pending_president") {
+      return '<span class="chip memory-chip-president">عند Muse للمراجعة</span>';
+    }
+    if (status === "president_rejected") {
+      return '<span class="chip memory-chip-rejected">رفضه Muse الرئيس</span>';
+    }
+    if (status === "ali_rejected") {
+      return '<span class="chip memory-chip-rejected">رفضته انت</span>';
+    }
+    if (status === "approved" && m.proposedBy === "ali") {
+      return '<span class="chip chip-ok">قرار Ali — سُجل مباشرة</span>';
+    }
+    return "";
+  }
+  function memoryPresidentReviewHtml(m) {
+    if (!m.presidentReviewNote) return "";
+    var passed = m.presidentRecommendation === "pass";
+    var rejected = m.presidentRecommendation === "reject";
+    if (!passed && !rejected) return "";
+    return '<div class="memory-president-review' +
+      (rejected ? " is-rejected" : "") + '">' +
+      "<b>" + (passed
+        ? "مراجعة Muse الرئيس — مرّره لك"
+        : "رفض Muse الرئيس — السبب المسجل") + "</b>" +
+      "<p>" + esc(m.presidentReviewNote) + "</p>" +
+      (m.presidentReviewedAt
+        ? '<span class="memory-meta">' + esc(fmtDate(m.presidentReviewedAt)) + "</span>"
+        : "") +
+      "</div>";
+  }
   function memoryItemHtml(m, actions) {
     var kind = MEMORY_KINDS[m.kind] || { label: m.kind };
+    var status = memoryEffectiveStatus(m);
     var proposer = m.proposedBy === "ali" ? "Ali"
       : (seatById(m.proposedBy) ? seatById(m.proposedBy).name : (m.proposedBy || ""));
-    return '<article class="memory-item' + (m.status === "proposed" ? " is-proposed" : "") +
+    var longBody = memoryBodyIsLong(m.body);
+    var expanded = !!memoryExpandedIds[m.id];
+    var meta = [];
+    if (proposer) {
+      meta.push((status === "pending_president" || status === "pending_ali"
+        ? "اقترحه " : "المصدر: ") + proposer);
+    }
+    if (m.createdAt) meta.push(fmtDate(m.createdAt));
+    if (m.origin === "ali_room_message") {
+      meta.push("من رسالة Ali في الغرفة");
+    } else if (m.origin === "ali_main_chat") {
+      meta.push("من نقاش Ali مع Muse في الشات الرئيسي");
+    } else if (m.origin === "ali_manual") {
+      meta.push("إضافة يدوية قديمة من Ali");
+    } else if (m.sourceMessageId) {
+      meta.push("من رسالة في الغرفة");
+    }
+    if (m.recordedBy) {
+      meta.push("سجّله " + (m.recordedBy === "muse" ? "Muse" :
+        m.recordedBy === "ali" ? "Ali" : m.recordedBy) +
+        (m.recordedAt ? " · " + fmtDate(m.recordedAt) : ""));
+    }
+    if (status === "approved" && m.decidedAt) {
+      meta.push("اعتُمد " + fmtDate(m.decidedAt));
+    }
+    return '<article class="memory-item' +
+      (status === "pending_ali" ? " is-proposed" : "") +
+      (status === "pending_president" ? " is-president" : "") +
+      (status === "president_rejected" || status === "ali_rejected"
+        ? " is-rejected" : "") +
       '" data-memory="' + esc(m.id) + '">' +
-      '<div class="memory-head"><span class="chip mem-' + esc(m.kind) + '">' + esc(kind.label) + "</span>" +
-      (m.status === "proposed" ? '<span class="chip resp-new">بانتظار اعتمادك</span>' : "") + "</div>" +
-      '<p class="memory-body">' + esc(m.body) + "</p>" +
-      '<p class="memory-meta">' +
-      (proposer ? "اقترحه " + esc(proposer) + " · " : "") + esc(fmtDate(m.createdAt)) +
-      (m.sourceMessageId ? " · من رسالة في الغرفة" : "") + "</p>" +
+      '<div class="memory-head"><span class="chip mem-' + esc(m.kind) + '">' +
+      esc(kind.label) + "</span>" + memoryStatusBadgeHtml(m) + "</div>" +
+      '<p class="memory-body' + (longBody && !expanded ? " is-clamped" : "") + '">' +
+      esc(m.body) + "</p>" +
+      (longBody
+        ? '<button type="button" class="memory-expand" data-memory-toggle="' + esc(m.id) +
+          '" aria-expanded="' + (expanded ? "true" : "false") + '">' +
+          (expanded ? "طي" : "عرض الكل") + "</button>"
+        : "") +
+      memoryPresidentReviewHtml(m) +
+      (m.sourceQuote && (m.origin === "ali_room_message" ||
+          m.origin === "ali_main_chat")
+        ? '<blockquote class="memory-source-quote"><b>نص Ali المصدر:</b> ' +
+          esc(m.sourceQuote) + "</blockquote>"
+        : "") +
+      '<p class="memory-meta">' + esc(meta.join(" · ")) + "</p>" +
       actions + "</article>";
+  }
+  function updateMemoryFilterButtons(counts) {
+    var labels = {
+      all: "الكل", decision: "قرارات", fact: "حقائق",
+      open_question: "أسئلة مفتوحة"
+    };
+    document.querySelectorAll("[data-memory-filter]").forEach(function (btn) {
+      var filter = btn.getAttribute("data-memory-filter");
+      var count = filter === "all" ? counts.approved : (counts[filter] || 0);
+      var selected = filter === memoryKindFilter;
+      btn.textContent = labels[filter] + " (" + count + ")";
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-pressed", selected ? "true" : "false");
+    });
   }
   function renderMemory() {
     var room = currentRoom();
     var nameEl = $("memoryRoomName");
-    if (nameEl) nameEl.textContent = room ? "«" + room.name + "»" : "الغرفة الحالية";
+    if (nameEl) nameEl.textContent = room ? "«" + room.name + "»" : "«الغرفة الحالية»";
     var items = (state.roomMemory || []).filter(function (m) { return m.roomId === state.roomId; });
-    var proposed = items.filter(function (m) { return m.status === "proposed"; });
+    var pendingAli = items.filter(function (m) {
+      return memoryEffectiveStatus(m) === "pending_ali";
+    });
+    var pendingPresident = items.filter(function (m) {
+      return memoryEffectiveStatus(m) === "pending_president";
+    });
+    var rejected = items.filter(function (m) {
+      var status = memoryEffectiveStatus(m);
+      return status === "president_rejected" || status === "ali_rejected";
+    });
+    var approved = items.filter(function (m) {
+      return memoryEffectiveStatus(m) === "approved";
+    });
+    var counts = memoryAccordionCounts(items);
+
+    // تبديل الغرفة يعيد الافتراضي المنطقي ولا يترك الإضافة المباشرة
+    // أو قسم المراجعة مفتوحًا بالخطأ. وفتح اللوحة قبل وصول البيانات
+    // لا يمنع الانتقال لما مرّره Muse عند وصولها ما دام Ali لم يختر
+    // قسمًا بنفسه؛ بعد أول تحميل لا قفزة تحت يده عند آخر قرار.
+    if (memoryRenderedRoomId !== state.roomId) {
+      memoryRenderedRoomId = state.roomId;
+      memorySectionTouched = false;
+      memoryAwaitingInitialLoad = false;
+      memoryKindFilter = "all";
+      memoryExpandedIds = {};
+      openMemorySection(memoryDefaultSection(counts), false);
+    } else if (state.tab === "memory" && !memorySectionTouched &&
+        memoryAwaitingInitialLoad) {
+      openMemorySection(memoryDefaultSection(counts), false);
+    } else {
+      openMemorySection(memorySection, false);
+    }
+
+    // عدّاد زر اللوحة لما يطلب قرار Ali وحده، لا لطابور Muse.
     var badge = $("memoryBadge");
     if (badge) {
-      badge.hidden = proposed.length === 0;
-      badge.textContent = proposed.length;
+      badge.hidden = counts.pendingAli === 0;
+      badge.textContent = counts.pendingAli;
     }
-    var box = $("memoryList");
-    if (!box) return;
-    var approved = items.filter(function (m) { return m.status === "approved"; });
-    if (!proposed.length && !approved.length) {
-      box.innerHTML = '<p class="empty">لا ذاكرة معتمدة ولا مقترحات في الغرفة دي بعد. ضيف عنصر بنفسك فوق، أو سيب الأعضاء يقترحوا بعد جلساتهم واعتمد اللي يستاهل يفضل.</p>';
-      return;
+    var pendingCount = $("memoryAccPendingCount");
+    if (pendingCount) {
+      pendingCount.textContent = counts.pendingAli
+        ? "بعد مراجعة Muse: " + counts.pendingAli
+        : "لا شيء مستني قرارك";
     }
-    var html = "";
-    if (proposed.length) {
-      html += '<h3 class="memory-group-title">مقترحات بانتظار اعتمادك (' + proposed.length + ")</h3>" +
-        proposed.map(function (m) {
-          return memoryItemHtml(m,
-            '<div class="memory-actions">' +
-            '<button type="button" class="btn btn-ok btn-small" data-mem-act="approve">اعتماد</button>' +
-            '<button type="button" class="btn btn-bad btn-small" data-mem-act="reject">رفض</button>' +
-            "</div>");
-        }).join("");
+    var approvedCount = $("memoryAccApprovedCount");
+    if (approvedCount) {
+      approvedCount.textContent = "المعتمدة: " + counts.approved +
+        " · قرارات " + counts.decision + " · حقائق " + counts.fact +
+        " · أسئلة " + counts.open_question;
+      approvedCount.title = approvedCount.textContent;
     }
-    ["decision", "fact", "open_question"].forEach(function (kind) {
-      var group = approved.filter(function (m) { return m.kind === kind; });
-      if (!group.length) return;
-      html += '<h3 class="memory-group-title">' + esc(MEMORY_KINDS[kind].group) +
-        " (" + group.length + ")</h3>" +
-        group.map(function (m) {
-          return memoryItemHtml(m,
-            '<div class="memory-actions">' +
-            '<button type="button" class="btn btn-ghost-light btn-small" data-mem-act="delete">حذف من الذاكرة</button>' +
-            "</div>");
-        }).join("");
+    var presidentCount = $("memoryAccPresidentCount");
+    if (presidentCount) {
+      presidentCount.textContent = "عند Muse: " + counts.pendingPresident +
+        " · سجل الرفض: " + counts.rejected;
+      presidentCount.title = presidentCount.textContent;
+    }
+    updateMemoryFilterButtons(counts);
+
+    var pendingBox = $("memoryPendingList");
+    if (pendingBox) {
+      pendingBox.innerHTML = pendingAli.length
+        ? pendingAli.map(function (m) {
+            return memoryItemHtml(m,
+              '<div class="memory-actions">' +
+              '<button type="button" class="btn btn-ok btn-small" data-mem-act="approve">تمام — اعتماد</button>' +
+              '<button type="button" class="btn btn-bad btn-small" data-mem-act="reject">لا — رفض</button>' +
+              "</div>");
+          }).join("")
+        : '<div class="empty memory-empty"><p>لا اقتراحات مرّرها Muse مستنية قرارك في الغرفة دي. اللي لسه عند Muse في قسم «عند Muse للمراجعة والسجل».</p>' +
+          '<button type="button" class="btn btn-ghost-light btn-small" ' +
+          'data-memory-open-section="approved">شوف المعتمدة</button></div>';
+    }
+
+    var approvedBox = $("memoryApprovedList");
+    if (approvedBox) {
+      var visible = memoryKindFilter === "all"
+        ? approved
+        : approved.filter(function (m) { return m.kind === memoryKindFilter; });
+      approvedBox.innerHTML = visible.length
+        ? visible.map(function (m) {
+            return memoryItemHtml(m,
+              '<details class="memory-more"><summary>إجراءات</summary>' +
+              '<div class="memory-actions">' +
+              '<button type="button" class="btn btn-ghost-light btn-small" data-mem-act="delete">' +
+              (m.proposedBy === "ali" ? "حذف/تراجع عن التسجيل" : "حذف من الذاكرة") +
+              "</button>" +
+              "</div></details>");
+          }).join("")
+        : '<p class="empty memory-empty">' + (approved.length
+            ? "لا عناصر معتمدة من النوع ده في الغرفة دي."
+            : "لا ذاكرة معتمدة في الغرفة دي بعد. المعتمد منك وحده هو اللي هيوصل للأعضاء.") +
+          "</p>";
+    }
+
+    var presidentBox = $("memoryPresidentList");
+    if (presidentBox) {
+      presidentBox.innerHTML = pendingPresident.length
+        ? pendingPresident.map(function (m) {
+            return memoryItemHtml(m, "");
+          }).join("")
+        : '<p class="empty memory-empty">لا اقتراحات عند Muse للمراجعة في الغرفة دي دلوقتي.</p>';
+    }
+    var rejectedBox = $("memoryRejectedList");
+    if (rejectedBox) {
+      rejectedBox.innerHTML = rejected.length
+        ? rejected.map(function (m) {
+            return memoryItemHtml(m, "");
+          }).join("")
+        : '<p class="empty memory-empty">سجل الرفض فارغ في الغرفة دي.</p>';
+    }
+  }
+
+  function updateResponseConnectedHint() {
+    var hint = $("responseConnectedHint");
+    var select = $("responseSeat");
+    if (!hint || !select) return;
+    var seat = seatById(select.value);
+    hint.hidden = !(seat && seat.connection === "connected");
+  }
+
+  // اختيار إدخال رد جديد فقط: غير المتصلين افتراضيًا، والمتصلون لا
+  // يظهرون إلا بخيار استثنائي صريح لرد وصل خارج المقر. الردود
+  // المحفوظة تاريخيًا لا تمر بهذه الفلترة أصلًا.
+  function manualResponseSeatSelection(seats, selectedId, showConnected) {
+    var allSeats = Array.isArray(seats) ? seats : [];
+    var available = allSeats.filter(function (seat) {
+      return !!showConnected || seat.connection !== "connected";
     });
-    box.innerHTML = html;
+    var selectedStillAvailable = available.some(function (seat) {
+      return seat.id === selectedId;
+    });
+    return {
+      seats: available,
+      selectedId: selectedStillAvailable ? selectedId : (available[0] ? available[0].id : ""),
+      allConnected: allSeats.length > 0 && !allSeats.some(function (seat) {
+        return seat.connection !== "connected";
+      })
+    };
+  }
+
+  function renderResponseSeatOptions() {
+    var select = $("responseSeat");
+    if (!select) return;
+    var showConnected = !!($("responseShowConnected") && $("responseShowConnected").checked);
+    var selection = manualResponseSeatSelection(state.seats, select.value, showConnected);
+    select.innerHTML = selection.seats.length
+      ? selection.seats.map(function (seat) {
+          return '<option value="' + esc(seat.id) + '"' +
+            (seat.id === selection.selectedId ? " selected" : "") + ">" +
+            esc(seatLabel(seat) + (seat.connection === "connected" ? " — متصل" : "")) +
+            "</option>";
+        }).join("")
+      : '<option value="">— لا عضو غير متصل —</option>';
+    select.value = selection.selectedId;
+    select.disabled = !selection.selectedId;
+
+    var allConnectedHint = $("responseAllConnectedHint");
+    if (allConnectedHint) {
+      allConnectedHint.hidden = !(selection.allConnected && !showConnected);
+    }
+    var submit = $("addResponseSubmitBtn");
+    if (submit) submit.disabled = !selection.selectedId;
+    updateResponseConnectedHint();
+  }
+
+
+  // ---------- طلب اقتراح تعديل يدوي ----------
+  // Ali يطلب وقت ما يحب من عضو بعينه؛ لا دورية ولا إرسال من نفسه.
+  // رد العضو عند Muse للفحص أولًا، واللي يعدي بس يظهر هنا
+  // «مستنية قرارك» برأي Muse. اعتماد Ali يحوّل حسب النوع ولا
+  // ينفذ تنفيذًا خارجيًا تلقائيًا.
+  var suggestionModule = window.HQSuggestionRequests || null;
+  function suggestionById(id) {
+    return (state.suggestionRequests || []).filter(function (r) {
+      return r.id === id;
+    })[0] || null;
+  }
+  function suggestionStatusLabel(status) {
+    return suggestionModule && suggestionModule.STATUS_LABELS[status]
+      ? suggestionModule.STATUS_LABELS[status] : status || "حالة غير معروفة";
+  }
+  function suggestionRecommendationLabel(request) {
+    if (request.memberSeatId === "muse") {
+      return "من Muse — بلا فحص رئيس";
+    }
+    if (request.presidentRecommendation === "approve") return "Muse: أوصي بالاعتماد";
+    if (request.presidentRecommendation === "changes") return "Muse: أوصي بتعديل محسّن";
+    if (request.presidentRecommendation === "reject") return "Muse: أوصي بالرفض";
+    return "";
+  }
+  function suggestionReplyHtml(request) {
+    if (!request.replyVersion) return "";
+    var reply = request.reply || {};
+    var fields = [
+      ["المشكلة", reply.problem],
+      ["التعديل المقترح", reply.change],
+      ["الفائدة", reply.benefit],
+      ["التكلفة/المخاطرة", reply.costRisk],
+      ["الدليل/المثال", reply.evidence],
+      ["ما يحتاجه للتنفيذ", reply.needs]
+    ];
+    return '<div class="suggestion-reply">' + fields.map(function (field) {
+      return "<p><b>" + esc(field[0]) + ":</b> " + esc(field[1] || "—") + "</p>";
+    }).join("") + "</div>";
+  }
+  function suggestionPresidentHtml(request) {
+    if (request.memberSeatId === "muse" && request.status === "awaiting_ali") {
+      return '<p class="suggestion-president is-self"><b>من Muse — بلا فحص رئيس:</b> ' +
+        "Muse لا يفحص اقتراحه بنفسه، فقرارك هنا على الاقتراح كما هو.</p>";
+    }
+    if (!request.presidentNote) return "";
+    var checks = request.presidentChecks || {};
+    var checkLine = suggestionModule ? suggestionModule.REVIEW_CHECKS.map(function (check) {
+      return check.label + ": " + (checks[check.key] === "pass" ? "تمام"
+        : checks[check.key] === "fail" ? "مش تمام" : "غير مسجل");
+    }).join(" · ") : "";
+    return '<div class="suggestion-president"><p><b>' +
+      esc(suggestionRecommendationLabel(request)) + ".</b> " +
+      esc(request.presidentNote) + "</p>" +
+      (request.improvedText
+        ? "<p><b>النسخة المحسنة:</b> " + esc(request.improvedText) + "</p>" : "") +
+      (checkLine ? '<p class="hint">فحص Muse: ' + esc(checkLine) + "</p>" : "") +
+      "</div>";
+  }
+  function suggestionCardHtml(request) {
+    var seat = seatById(request.memberSeatId);
+    var room = roomById(request.roomId);
+    var kindLabel = suggestionModule && suggestionModule.KIND_LABELS[request.kind]
+      ? suggestionModule.KIND_LABELS[request.kind] : request.kind;
+    var html = '<article class="suggestion-card" data-suggestion="' + esc(request.id) + '">' +
+      '<div class="suggestion-card-head"><h5>' +
+      esc(seat ? seatLabel(seat) : request.memberSeatId) + " — " +
+      esc(room ? room.name : request.roomId) + "</h5>" +
+      '<span class="status-chip">' + esc(suggestionStatusLabel(request.status)) +
+      "</span></div>" +
+      "<p><b>الموضوع:</b> " + esc(request.topic) + "</p>" +
+      '<p class="hint">لو اعتمدته: ' + esc(kindLabel) +
+      (request.manual ? " · عضو غير متصل: الطلب يدوي للنسخ، لم يُرسل تلقائيًا" : "") +
+      (request.dueAt ? " · موعد رد مقترح: " + esc(fmtDate(request.dueAt)) : "") +
+      " · " + esc(fmtDate(request.createdAt)) + "</p>" +
+      (request.reason ? "<p><b>سبب الطلب:</b> " + esc(request.reason) + "</p>" : "") +
+      (request.constraints
+        ? "<p><b>قيود:</b> " + esc(request.constraints) + "</p>" : "") +
+      suggestionReplyHtml(request) +
+      suggestionPresidentHtml(request);
+    if (request.aliNote) {
+      html += "<p><b>ملاحظتك:</b> " + esc(request.aliNote) + "</p>";
+    }
+    if (request.status === "approved") {
+      html += request.convertedAt
+        ? '<p class="hint">اتحوّل بعد اعتمادك إلى ' +
+          (request.convertedMemoryId ? "قرار ذاكرة غرفة معتمد" : "مهمة داخلية") +
+          ". أي تنفيذ خارجي لسه محتاج نطاقًا دقيقًا وبوابة الاعتماد القائمة.</p>"
+        : '<p class="suggestion-convert-pending">اعتمدته واتسجل القرار، لكن التحويل لسه ما كملش. ' +
+          '<button type="button" class="btn btn-ghost-light btn-small" data-suggestion-act="convert">كمّل التحويل</button></p>';
+    }
+    if (request.manual && request.status === "awaiting_member") {
+      html += '<div class="suggestion-actions">' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-suggestion-act="copy">انسخ نص الطلب للإرسال اليدوي</button>' +
+        '<span class="hint" data-suggestion-copy-hint role="status"></span></div>';
+    }
+    if (!request.manual &&
+        ["awaiting_member", "president_changes_requested", "ali_changes_requested"]
+          .indexOf(request.status) !== -1 &&
+        (request.status !== "awaiting_member" || !request.requestMessageId)) {
+      html += '<div class="suggestion-actions">' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-suggestion-act="wake">' +
+        (request.status === "awaiting_member"
+          ? "ابعت رسالة الإيقاظ للعضو" : "أعد إيقاظ العضو بطلب التعديل") +
+        "</button></div>";
+    }
+    if (request.status === "awaiting_ali") {
+      html += '<label>ملاحظة قرارك' +
+        '<input data-suggestion-note maxlength="2000" placeholder="طلب التعديل يحتاج ملحوظة محددة؛ سبب الرفض اختياري"></label>' +
+        '<div class="suggestion-actions">' +
+        '<button type="button" class="btn btn-ok btn-small" data-suggestion-act="approve">تمام — اعتماد</button>' +
+        '<button type="button" class="btn btn-ghost-light btn-small" data-suggestion-act="changes">اطلب تعديل</button>' +
+        '<button type="button" class="btn btn-bad btn-small" data-suggestion-act="reject">لا — رفض</button>' +
+        "</div>" +
+        '<p class="hint">الاعتماد يحوّل الاقتراح حسب نوعه بس؛ لا تنفيذ خارجي ولا فولدر ولا نشر يبدأ من مجرد الاعتماد.</p>';
+    }
+    return html + "</article>";
+  }
+  function renderSuggestionRequests() {
+    var requests = state.suggestionRequests || [];
+    var counts = suggestionModule
+      ? suggestionModule.counts(requests)
+      : { awaitingAli: 0, awaitingMember: 0, awaitingPresident: 0, history: 0 };
+    var memoryPending = (state.roomMemory || []).filter(function (item) {
+      return item.status === "pending_ali";
+    }).length;
+    var line = $("suggestionCountsLine");
+    if (line) {
+      line.textContent = "مستنية قرارك: " + counts.awaitingAli +
+        " · عند العضو: " + counts.awaitingMember +
+        " · عند Muse للفحص: " + counts.awaitingPresident +
+        " · السجل: " + counts.history;
+    }
+    var tab = $("suggestionDecisionTab");
+    if (tab) tab.textContent = "اقتراحات تعديل مستنية قرارك: " + counts.awaitingAli;
+    var memoryBtn = $("suggestionMemoryCountBtn");
+    if (memoryBtn) {
+      memoryBtn.textContent = "ذاكرة الغرفة مستنية قرارك: " + memoryPending;
+    }
+    var note = $("suggestionMigrationNote");
+    if (note) {
+      var unavailable = auth.mode === "supabase" &&
+        state.suggestionRequestsAvailable === false;
+      note.hidden = !unavailable;
+      note.textContent = unavailable
+        ? "ترحيل طلبات الاقتراح غير مطبق بعد على Supabase؛ طبّق supabase/suggestion-requests.sql في مشروع ai-team-hq أولًا. لحد ما يطبق، إنشاء طلب هنا هيفشل صراحة ولن يُدعى أنه اتبعت."
+        : "";
+    }
+    function fill(id, list, empty) {
+      var el = $(id);
+      if (el) el.innerHTML = list.length ? list.map(suggestionCardHtml).join("")
+        : '<p class="empty">' + esc(empty) + "</p>";
+    }
+    fill("suggestionAliInboxList",
+      requests.filter(function (r) { return r.status === "awaiting_ali"; }),
+      "لا اقتراح تعديل مستني قرارك دلوقتي. اطلب واحدًا يدويًا وقت ما تحب، ورد العضو هيعدي على Muse الأول.");
+    fill("suggestionProgressList",
+      requests.filter(function (r) {
+        return ["awaiting_member", "awaiting_president",
+          "president_changes_requested", "ali_changes_requested"]
+          .indexOf(r.status) !== -1;
+      }),
+      "لا طلبات عند عضو أو عند Muse دلوقتي.");
+    fill("suggestionHistoryList",
+      requests.filter(function (r) {
+        return ["president_rejected", "ali_rejected", "approved"]
+          .indexOf(r.status) !== -1;
+      }),
+      "لا سجل بعد: المعتمد والمرفوض ورفض Muse بأسبابه هيظهروا هنا.");
+    var aliCount = $("suggestionAliCount");
+    if (aliCount) aliCount.textContent = counts.awaitingAli
+      ? counts.awaitingAli + " مستنية قرارك" : "لا شيء منتظر";
+    var progressCount = $("suggestionProgressCount");
+    if (progressCount) {
+      progressCount.textContent = "عند العضو: " + counts.awaitingMember +
+        " · عند Muse: " + counts.awaitingPresident;
+    }
+    var historyCount = $("suggestionHistoryCount");
+    if (historyCount) historyCount.textContent = counts.history
+      ? "(" + counts.history + ")" : "";
+    updateTasksAccordionCounts();
+    updateTaskDecisionBadge();
+  }
+  function populateSuggestionSelects() {
+    var member = $("suggestionMember");
+    if (member) {
+      var selected = member.value;
+      var eligible = state.seats.filter(function (seat) {
+        return seat.enabled !== false &&
+          (seat.connection === "connected" ||
+            seat.id === "chatgpt" || seat.id === "claude");
+      });
+      member.innerHTML = eligible.map(function (seat) {
+        var manual = seat.connection !== "connected";
+        return '<option value="' + esc(seat.id) + '"' +
+          (seat.id === selected ? " selected" : "") + ">" +
+          esc(seatLabel(seat) + (manual ? " — غير متصل، يدوي" : " — متصل")) +
+          "</option>";
+      }).join("");
+      if (selected && eligible.some(function (s) { return s.id === selected; })) {
+        member.value = selected;
+      }
+    }
+    var room = $("suggestionRoom");
+    if (room) {
+      room.innerHTML = roomOptions(room.value || state.roomId, false);
+    }
+    var template = $("suggestionTemplate");
+    if (template && suggestionModule && !template.options.length) {
+      template.innerHTML = suggestionModule.TOPIC_TEMPLATES.map(function (item) {
+        return '<option value="' + esc(item.key) + '">' + esc(item.label) + "</option>";
+      }).join("");
+    }
+  }
+  function setSuggestionFormOpen(open, focusTopic) {
+    var wrap = $("suggestionRequestFormWrap");
+    var btn = $("suggestionToggleBtn");
+    if (!wrap || !btn) return;
+    wrap.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      populateSuggestionSelects();
+      var target = focusTopic ? $("suggestionTopic") : $("suggestionMember");
+      if (target) target.focus({ preventScroll: true });
+    } else {
+      btn.focus({ preventScroll: true });
+    }
+  }
+  function suggestionWakeBody(request) {
+    var seat = seatById(request.memberSeatId);
+    var room = roomById(request.roomId);
+    if (request.status === "ali_changes_requested" ||
+        request.status === "president_changes_requested") {
+      var who = request.status === "ali_changes_requested" ? "Ali" : "Muse الرئيس";
+      var note = request.status === "ali_changes_requested"
+        ? request.aliNote : request.presidentNote;
+      return "@" + (seat ? seat.handle : request.memberSeatId) + " " +
+        suggestionModule.requestMarker(request.id) +
+        "\n" + who + " طلب تعديل اقتراحك قبل ما يكمل: " + note +
+        "\nعدّل اقتراح التعديل الواحد بنفس العناوين الستة واذكر العلامة " +
+        suggestionModule.requestMarker(request.id) +
+        " واعمل منشن @Muse. ده لسه request اقتراح: لا تنفيذ ولا اعتماد ضمني.";
+    }
+    return suggestionModule.buildRequestMessage(request, seat, room);
+  }
+  function wakeSuggestionMember(request) {
+    var seat = seatById(request.memberSeatId);
+    if (!seat || seat.connection !== "connected") {
+      return Promise.reject(new Error(
+        "العضو غير متصل؛ الطلب يدوي ولا رسالة إيقاظ تُدعى."));
+    }
+    var recipients = [request.memberSeatId];
+    if (request.memberSeatId !== "muse" &&
+        request.status !== "awaiting_member") {
+      recipients.push("muse");
+    }
+    var mentions = recipients.map(function (id) {
+      var item = seatById(id);
+      return item ? item.handle : id;
+    });
+    return store.createMessage({
+      roomId: request.roomId,
+      senderType: "ali",
+      senderId: "ali",
+      senderName: "Ali",
+      body: suggestionWakeBody(request),
+      recipients: recipients,
+      mentions: mentions,
+      routingStatus: "طلب اقتراح تعديل — رد العضو عند Muse للفحص أولًا"
+    }).then(function (message) {
+      var chain = request.status === "awaiting_member"
+        ? store.linkSuggestionRequestMessage(request.id, message.id)
+        : Promise.resolve(request);
+      return chain.then(function () {
+        if (request.memberSeatId === "gemini") {
+          return store.invokeGeminiDispatch(message.id).catch(function (err) {
+            throw new Error("رسالة الطلب اتسجلت في الغرفة، لكن تنبيه Gemini فشل: " +
+              String((err && err.message) || err));
+          });
+        }
+        return message;
+      });
+    });
   }
 
   function renderSelects() {
@@ -2936,7 +3721,8 @@
     $("packetTask").innerHTML = taskOptions($("packetTask").value);
     $("responseTask").innerHTML = taskOptions($("responseTask").value);
     $("packetSeat").innerHTML = seatOptions($("packetSeat").value, false);
-    $("responseSeat").innerHTML = seatOptions($("responseSeat").value, false);
+    renderResponseSeatOptions();
+    populateSuggestionSelects();
   }
 
 
@@ -2973,6 +3759,7 @@
     renderSeats();
     renderTaskFilters();
     renderProposalInboxes();
+    renderSuggestionRequests();
     renderApprovalInbox();
     renderTasks();
     renderMemory();
@@ -3022,6 +3809,19 @@
           })
         : Promise.resolve({
             available: false, events: [], error: "proposal evidence unavailable"
+          }),
+      store.listSuggestionRequests
+        ? store.listSuggestionRequests().catch(function (err) {
+            return {
+              available: false,
+              requests: [],
+              error: String((err && err.message) || err ||
+                "suggestion requests unavailable")
+            };
+          })
+        : Promise.resolve({
+            available: false, requests: [],
+            error: "suggestion requests unavailable"
           })
     ]).then(function (parts) {
       state.seats = parts[0];
@@ -3054,6 +3854,9 @@
       state.taskProposalEvidenceAvailable = !!(parts[13] && parts[13].available);
       state.taskProposalEvidence = (parts[13] && parts[13].events) || [];
       state.taskProposalEvidenceError = (parts[13] && parts[13].error) || "";
+      state.suggestionRequestsAvailable = !!(parts[14] && parts[14].available);
+      state.suggestionRequests = (parts[14] && parts[14].requests) || [];
+      state.suggestionRequestsError = (parts[14] && parts[14].error) || "";
       if (!roomById(state.roomId) && state.projects.length) state.roomId = state.projects[0].id;
       clearAppError();
       renderAll(scrollBottom);
@@ -3425,19 +4228,23 @@
   // البصمة والمعاينة والحذف والخصوصية، وطابور متسلسل حتى لا
   // يتجاوز حدثان متزامنان حد 3/25MB أو يكررا نفس البصمة.
   var chatAttachQueue = Promise.resolve();
-  function addChatFiles(filesInput, sourceLabel) {
+  function addChatFiles(filesInput, sourceLabel, sourceKind) {
     var files = Array.from(filesInput || []);
     var source = sourceLabel || "الاختيار";
     if (!files.length) return Promise.resolve(false);
+    if (chatAttachSending) {
+      setChatAttachStatus("جارٍ إرسال الرسالة الحالية؛ استنى تخلص قبل إضافة مرفق جديد حتى لا تختلط المسودتان.", true);
+      return Promise.resolve(false);
+    }
     var run = function () {
       var mod = chatAttachModule();
       if (!mod) {
-        $("chatAttachTray").hidden = false;
+        renderChatSelections();
         setChatAttachStatus("وحدة مرفقات الشات غير محملة؛ لم يُضف شيء وبقيت مسودتك كما هي.", true);
         return false;
       }
       if (chatSelections.length + files.length > mod.MAX_ATTACHMENTS) {
-        $("chatAttachTray").hidden = false;
+        renderChatSelections();
         setChatAttachStatus("الحد الأقصى 3 مرفقات إجمالًا في الرسالة؛ لم تُضف مجموعة " +
           source + " وبقيت مسودتك ومعايناتك كما هي.", true);
         return false;
@@ -3449,17 +4256,19 @@
         return sum + item.sizeBytes;
       }, 0);
       if (currentBytes + incomingBytes > mod.MAX_TOTAL_BYTES) {
-        $("chatAttachTray").hidden = false;
+        renderChatSelections();
         setChatAttachStatus("إجمالي المرفقات " +
           mod.humanSize(currentBytes + incomingBytes) +
           " فوق حد 25MB لرسالة Gmail؛ لم تُضف مجموعة " + source +
           " ولا صغّرنا شيئًا صامتًا، وبقيت مسودتك كما هي.", true);
         return false;
       }
-      $("chatAttachTray").hidden = false;
+      renderChatSelections();
       setChatAttachStatus("بفحص مرفقات " + source +
         ": بايتات وأنواع وأحجام وأبعاد وبصمات بالأصل بلا تصغير…");
-      return Promise.all(files.map(inspectChatFile)).then(function (items) {
+      return Promise.all(files.map(function (file) {
+        return inspectChatFile(file, sourceKind);
+      })).then(function (items) {
         var digests = {};
         chatSelections.forEach(function (item) { digests[item.sha256] = true; });
         var duplicate = items.some(function (item) {
@@ -3483,9 +4292,7 @@
         chatSelections = chatSelections.concat(items);
         renderChatSelections();
         setChatAttachStatus("اتضاف " + items.length + " مرفق من " + source +
-          " للمعاينة (" + chatSelections.length + "/3 · إجمالي " +
-          mod.humanSize(total) +
-          "). راجع الخصوصية في الصور والفيديو ثم ابعت؛ لم يُرفع شيء بعد.");
+          " · لم يُرفع شيء بعد");
         return true;
       }).catch(function (err) {
         setChatAttachStatus(String((err && err.message) || err) +
@@ -3502,7 +4309,7 @@
   $("chatAttachFiles").addEventListener("change", function (e) {
     var files = Array.from(e.target.files || []);
     e.target.value = "";
-    addChatFiles(files, "الاختيار");
+    addChatFiles(files, "الاختيار", "picker");
   });
   // لصق داخل composer الشات وحده: صورة/صور تتحول مرفقات
   // معاينة ويُمنع اللصق النصي الافتراضي، ونص بلا صورة يمر
@@ -3515,11 +4322,11 @@
     if (!pasted.imageCount) return;
     e.preventDefault();
     if (!pasted.files.length) {
-      $("chatAttachTray").hidden = false;
+      renderChatSelections();
       setChatAttachStatus("الحافظة فيها صورة لكن المتصفح لم يسلّم ملفها؛ لم يُضف شيء وبقيت مسودتك كما هي. جرّب زر الإرفاق أو اسحب الصورة هنا.", true);
       return;
     }
-    addChatFiles(pasted.files, "اللصق");
+    addChatFiles(pasted.files, "اللصق", "paste");
   });
   // سحب وإفلات على منطقة الشات/composer بنفس الخط، مع مؤشر
   // بصري. خارج المنطقة نمنع فتح الملف في المتصفح قدر الإمكان
@@ -3564,11 +4371,11 @@
     var mod = chatAttachModule();
     var files = mod ? mod.droppedFiles(e.dataTransfer) : [];
     if (!files.length) {
-      $("chatAttachTray").hidden = false;
+      renderChatSelections();
       setChatAttachStatus("الإفلات لم يحمل ملفات قابلة للإرفاق؛ لم يُضف شيء وبقيت مسودتك كما هي.", true);
       return;
     }
-    addChatFiles(files, "السحب والإفلات");
+    addChatFiles(files, "السحب والإفلات", "drop");
     $("composerText").focus();
   });
   window.addEventListener("dragover", function (e) {
@@ -3585,14 +4392,16 @@
   });
   $("chatAttachList").addEventListener("click", function (e) {
     var btn = e.target.closest("[data-chat-attach-remove]");
-    if (!btn) return;
+    if (!btn || chatAttachSending) return;
     var index = Number(btn.getAttribute("data-chat-attach-remove"));
     var removed = chatSelections.splice(index, 1)[0];
     if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
     renderChatSelections();
     if (chatSelections.length) {
-      setChatAttachStatus("اتشال «" + removed.filename +
-        "» من مسودة المرفقات؛ لم يكن قد رُفع شيء.");
+      setChatAttachStatus("اتشال «" + removed.filename + "» من المسودة");
+    } else {
+      setChatAttachStatus("");
+      $("composerText").focus({ preventScroll: true });
     }
   });
   if ($("chatImageClose")) {
@@ -3648,7 +4457,7 @@
     setVisualStatus("اتشالت الصورة من مسودة fallback؛ لم يكن قد رُفع شيء.");
   });
 
-  function sendComposerMessage(text, body, info, room, recipientIds, mentionNames, attachmentManifest) {
+  function sendComposerMessage(text, body, info, room, recipientIds, mentionNames, attachmentManifest, onCreated) {
     var createdMessage = null;
     return store.createMessage({
       roomId: state.roomId, senderType: "ali", senderId: "ali", senderName: "Ali",
@@ -3658,6 +4467,12 @@
       attachments: attachmentManifest || null
     }).then(function (created) {
       createdMessage = created;
+      // الرسالة اتسجلت: المسودة تختفي الآن، قبل أي خطوة
+      // متابعة قد تبطئ أو تفشل. فشل المسح نفسه لا يفشل رسالة
+      // مسجلة ولا يسبب إعادة إرسال.
+      if (onCreated) {
+        try { onCreated(created); } catch (clearErr) { /* مسجل أصلًا */ }
+      }
       var chain = Promise.resolve();
       routingNotices(info.recipients).forEach(function (notice) {
         chain = chain.then(function () {
@@ -3671,8 +4486,12 @@
         (info.recipients.map(function (s) { return s.name; }).join("، ") || "لا أحد") + ".",
         state.roomId);
     }).then(function () {
-      $("composerText").value = "";
-      closeMentionMenu();
+      // لا نمسح نصًا جديدًا كتبه Ali أثناء الإرسال.
+      if ($("composerText").value.trim() === String(text || "").trim()) {
+        $("composerText").value = "";
+        closeMentionMenu();
+        renderRecipientsPreview();
+      }
       return refresh(true);
     }).then(function () {
       var gemini = seatById("gemini");
@@ -3695,8 +4514,153 @@
     });
   }
 
+  // ---------- تأكيد الغرفة قبل إرسال سكرين ملصوق ----------
+  // لصق Ctrl+V سريع وقد يذهب لغرفة أو مستقبلين غلط وفيه بيانات
+  // خاصة؛ فعند الإرسال ورسالة فيها صورة ملصوقة يظهر تأكيد قبل
+  // أي رفع: الغرفة الحالية والمستقبلون الفعليون ومصغرات كل
+  // المرفقات وتحذير خصوصية. رسالة نصية أو مرفق اختيار/سحب عادي
+  // لا تأكيد له. اللقطة (غرفة+نص+مستقبلون+بصمات) تُبطل إن تغير
+  // أي منها أثناء فتح التأكيد، فلا يُرسل على تأكيد قديم.
+  var pasteConfirmSnapshot = null;
+  var pasteConfirmApprovedOnce = false;
+  function hasPastedScreenshot() {
+    return chatSelections.some(function (item) {
+      return item.pastedScreenshot;
+    });
+  }
+  function pasteConfirmCurrentSnapshot() {
+    var text = $("composerText").value.trim();
+    var info = computeRecipients(text);
+    var room = currentRoom();
+    return {
+      roomId: state.roomId,
+      roomName: room ? room.name : state.roomId,
+      text: text,
+      recipientIds: info.recipients.map(function (s) { return s.id; }),
+      recipientNames: info.recipients.map(function (s) { return s.name; }),
+      source: info.source,
+      digests: chatSelections.map(function (item) { return item.sha256; })
+    };
+  }
+  function pasteConfirmSnapshotMatches(snapshot) {
+    if (!snapshot) return false;
+    var now = pasteConfirmCurrentSnapshot();
+    return now.roomId === snapshot.roomId && now.text === snapshot.text &&
+      now.source === snapshot.source &&
+      JSON.stringify(now.recipientIds) ===
+        JSON.stringify(snapshot.recipientIds) &&
+      JSON.stringify(now.digests) === JSON.stringify(snapshot.digests);
+  }
+  function closePasteConfirm(returnFocus) {
+    var dialog = $("pasteConfirmDialog");
+    pasteConfirmSnapshot = null;
+    if (dialog && dialog.open) dialog.close();
+    if (returnFocus) $("composerText").focus({ preventScroll: true });
+  }
+  function openPasteConfirm() {
+    var dialog = $("pasteConfirmDialog");
+    if (!dialog) return false;
+    var snapshot = pasteConfirmCurrentSnapshot();
+    pasteConfirmSnapshot = snapshot;
+    var mod = chatAttachModule();
+    var recipientsText = snapshot.recipientNames.length
+      ? "المستقبلون " + (snapshot.source === "all"
+          ? "بمنشن @all (كل الأعضاء)"
+          : snapshot.source === "mention" ? "بالمنشن" : "من الشرائح") +
+        ": " + snapshot.recipientNames.join("، ") + "."
+      : "لا منشن ولا مستقبلين مختارين: تظهر في الغرفة فقط ولا توقظ أحدًا.";
+    $("pasteConfirmSummary").textContent =
+      "هتبعت سكرين ملصوق إلى غرفة «" + snapshot.roomName + "». " +
+      recipientsText + " لم يُرفع ولم يُرسل شيء بعد.";
+    $("pasteConfirmList").innerHTML = chatSelections.map(function (item) {
+      var dims = item.width && item.height
+        ? item.width + "×" + item.height + "px" : "أبعاد غير متاحة";
+      var preview = item.kind === "image"
+        ? '<img src="' + esc(item.previewUrl) + '" alt="مصغرة ' +
+          esc(item.filename) + '">'
+        : '<div class="paste-confirm-fileicon" aria-hidden="true">.' +
+          esc(item.ext.toUpperCase()) + "</div>";
+      return '<div class="paste-confirm-item">' + preview +
+        "<div><p><b dir=\"ltr\">" + esc(item.filename) + "</b>" +
+        (item.pastedScreenshot ? " · ملصوق Ctrl+V" : " · مرفق مصاحب") +
+        "</p><p>" + dims + " · " +
+        esc(mod ? mod.humanSize(item.sizeBytes) : item.sizeBytes + "B") +
+        ' · <code dir="ltr">' +
+        esc(mod ? mod.shortDigest(item.sha256) : item.sha256) +
+        "</code></p></div></div>";
+    }).join("");
+    $("pasteConfirmSendBtn").textContent =
+      "إرسال إلى «" + snapshot.roomName + "»";
+    if (typeof dialog.showModal === "function" && !dialog.open) {
+      dialog.showModal();
+    } else if (!dialog.open) {
+      dialog.setAttribute("open", "");
+    }
+    // التركيز الابتدائي على الرجوع الآمن، فEnter العرضي لا يرسل.
+    $("pasteConfirmBackBtn").focus({ preventScroll: true });
+    return true;
+  }
+  if ($("pasteConfirmDialog")) {
+    $("pasteConfirmBackBtn").addEventListener("click", function () {
+      closePasteConfirm(true);
+    });
+    $("pasteConfirmSendBtn").addEventListener("click", function () {
+      var snapshot = pasteConfirmSnapshot;
+      if (!pasteConfirmSnapshotMatches(snapshot)) {
+        closePasteConfirm(false);
+        renderChatSelections();
+        setChatAttachStatus("تغيرت الغرفة أو المستقبلون أو النص أو " +
+          "المرفقات أثناء التأكيد، فأُلغي التأكيد ولم يُرسل شيء. " +
+          "راجع المسودة واضغط إرسال من جديد ليظهر تأكيد محدث.", true);
+        $("composerText").focus({ preventScroll: true });
+        return;
+      }
+      closePasteConfirm(false);
+      pasteConfirmApprovedOnce = true;
+      $("composerForm").requestSubmit();
+    });
+    // Escape يغلق الحوار الأصلي (cancel ثم close): لا إرسال،
+    // والنص والمعاينات كما هي، والتركيز يرجع لمكان الكتابة.
+    $("pasteConfirmDialog").addEventListener("cancel", function () {
+      pasteConfirmSnapshot = null;
+    });
+    $("pasteConfirmDialog").addEventListener("close", function () {
+      if (pasteConfirmSnapshot) pasteConfirmSnapshot = null;
+      if (!pasteConfirmApprovedOnce) {
+        $("composerText").focus({ preventScroll: true });
+      }
+    });
+    $("pasteConfirmDialog").addEventListener("keydown", function (e) {
+      // Enter لا يرسل بالخطأ أثناء المراجعة؛ الإرسال اختيار
+      // صريح بزر «إرسال إلى الغرفة» وحده (نقر أو تركيز+Enter عليه).
+      if (e.key === "Enter" && e.target !== $("pasteConfirmSendBtn") &&
+          e.target !== $("pasteConfirmBackBtn")) {
+        e.preventDefault();
+      }
+    });
+    // تغيير النص/الشرائح أثناء فتح التأكيد يبطله فورًا دفاعيًا،
+    // وفحص اللقطة عند ضغط الإرسال هو الحاسم لأي تغيير آخر.
+    $("composerText").addEventListener("input", function () {
+      var dialog = $("pasteConfirmDialog");
+      if (dialog && dialog.open &&
+          !pasteConfirmSnapshotMatches(pasteConfirmSnapshot)) {
+        closePasteConfirm(false);
+      }
+    });
+  }
+
   $("composerForm").addEventListener("submit", function (e) {
     e.preventDefault();
+    if (hasPastedScreenshot() && !visualSelections.length &&
+        !pasteConfirmApprovedOnce) {
+      openPasteConfirm();
+      return;
+    }
+    pasteConfirmApprovedOnce = false;
+    handleComposerSubmit(e);
+  });
+  function handleComposerSubmit(e) {
+    if (composerSendInFlight) return;
     var text = $("composerText").value.trim();
     if (!text && !chatSelections.length) {
       if (visualSelections.length) {
@@ -3706,7 +4670,7 @@
       return;
     }
     if (chatSelections.length && visualSelections.length) {
-      $("chatAttachTray").hidden = false;
+      renderChatSelections();
       setChatAttachStatus("عندك مرفقات شات وfallback مهام في نفس المسودة؛ " +
         "ابعت كل مسار لوحده حتى لا يختلط مصدر ali_chat بسجل فشل Muse. لم يُرسل شيء.", true);
       return;
@@ -3719,24 +4683,26 @@
     });
     if (info.parsed.all) mentionNames.unshift("all");
     if (chatSelections.length) {
-      var chatBuilt = buildChatManifest(null, text, room);
+      // لقطة ثابتة للمسودة المرسلة: الرفع والmanifest والمسح
+      // كلها على نفس العناصر بهويتها، وإضافة/حذف أثناء الإرسال
+      // مقفولة فلا تتغير المسودة تحت الرفع ولا تتكرر الرسالة.
+      var sentItems = chatSelections.slice();
+      var chatBuilt = buildChatManifest(null, text, room, sentItems);
       if (chatBuilt.errors.length) {
-        $("chatAttachTray").hidden = false;
+        renderChatSelections();
         setChatAttachStatus("لم يُرفع ولم يُرسل شيء: " + chatBuilt.errors.map(
           function (error) { return error.detail; }).join(" "), true);
         return;
       }
       var chatSendButton = e.target.querySelector(".btn-send");
-      var chatAttachButton = $("chatAttachBtn");
-      if (chatSendButton) chatSendButton.disabled = true;
-      if (chatAttachButton) chatAttachButton.disabled = true;
+      composerSendInFlight = true;
+      setChatAttachSending(true, chatSendButton);
       var chatUploaded = [];
       var chatChain = Promise.resolve();
-      chatSelections.forEach(function (item, index) {
+      sentItems.forEach(function (item, index) {
         chatChain = chatChain.then(function () {
-          setChatAttachStatus("برفع المرفق " + (index + 1) + "/" +
-            chatSelections.length + " «" + item.filename +
-            "» بالأصل إلى bucket خاص…");
+          setChatAttachStatus("جارٍ رفع المرفق " + (index + 1) + "/" +
+            sentItems.length + " «" + item.filename + "»…");
           return store.uploadVisualEvidence(item.file, {
             sha256: item.sha256, mime_type: item.mimeType
           }).then(function (result) {
@@ -3746,7 +4712,7 @@
       });
       chatChain.then(function () {
         var refs = chatUploaded.map(function (result) { return result.ref; });
-        var finalBuilt = buildChatManifest(refs, text, room);
+        var finalBuilt = buildChatManifest(refs, text, room, sentItems);
         if (finalBuilt.errors.length) {
           throw new Error(finalBuilt.errors.map(function (error) {
             return error.detail;
@@ -3767,16 +4733,25 @@
           "المرفق يجب أن يصلك عبر قناتك فعلًا (مرفق بريد لInstinct أو مدخل محتوى لGemini حيث يدعم النوع)؛ " +
           "النص والmanifest وحدهما ليسا رؤية أو قراءة. إن شاهدت/قرأت فعلًا اذكر تفصيلة من المحتوى مع filename، " +
           "وإن لم يصلك أو لم تستطع فتحه صرّح بذلك بدل التخمين.";
-        return sendComposerMessage(
-          text, body, info, room, recipientIds, mentionNames, manifest);
-      }).then(function () {
         var localOnly = chatUploaded.some(function (result) {
           return result && result.localOnly;
         });
-        clearChatSelections();
-        if (localOnly) {
-          $("chatAttachTray").hidden = false;
-          setChatAttachStatus("اتسجلت الرسالة محليًا بmanifest فقط؛ الوضع المحلي لا bucket خاص فيه ولا توصيل مرفق مثبت لعضو.", true);
+        setChatAttachStatus("جارٍ إرسال الرسالة…");
+        return sendComposerMessage(
+          text, body, info, room, recipientIds, mentionNames, manifest,
+          function () {
+            // لحظة تسجيل الرسالة: المعاينات تختفي فورًا هنا،
+            // لا بعد refresh أو تنبيه Gemini.
+            clearSentChatSelections(sentItems, text, localOnly);
+          });
+      }).then(function () {
+        // احتياط فقط لو مسار إنشاء لم ينادِ onCreated: لا تبقى
+        // عناصر مرسلة في المسودة بعد نجاح مؤكد.
+        if (sentItems.some(function (item) {
+          return chatSelections.indexOf(item) !== -1;
+        })) {
+          clearSentChatSelections(sentItems, text, chatUploaded.some(
+            function (result) { return result && result.localOnly; }));
         }
       }).catch(function (err) {
         var cleanup = err && err.createdMessage
@@ -3787,21 +4762,32 @@
               });
             }));
         return cleanup.then(function () {
-          $("chatAttachTray").hidden = false;
+          renderChatSelections();
+          // إن اتسجلت الرسالة فالمسودة اتشالت أصلًا عند التسجيل
+          // ولا إعادة إرسال؛ الفشل هنا في خطوة متابعة فقط. وإن
+          // لم تتسجل، المسودة والمعاينات باقية لإعادة المحاولة.
           setChatAttachStatus((err && err.createdMessage
-            ? "الرسالة اتسجلت لكن خطوة بعدها فشلت؛ لم أحذف المرفقات حتى لا تنكسر الرسالة: "
-            : "فشل رفع/إرسال مرفق، فلم تُرسل رسالة ناقصة وبقيت مسودتك ومعاينات المرفقات كما هي: ") +
+            ? "الرسالة اتسجلت واتشالت من المسودة، لكن خطوة متابعة بعدها فشلت؛ لا تعيد إرسالها: "
+            : "فشل رفع/إرسال مرفق، فلم تُرسل رسالة ناقصة وبقيت مسودتك ومعاينات المرفقات كما هي لإعادة المحاولة: ") +
             String((err && err.message) || err), true);
         });
       }).then(function () {
-        if (chatSendButton) chatSendButton.disabled = false;
-        if (chatAttachButton) chatAttachButton.disabled = false;
+        composerSendInFlight = false;
+        setChatAttachSending(false, chatSendButton);
       });
       return;
     }
     if (!visualSelections.length) {
+      composerSendInFlight = true;
+      var textSendButton = e.target.querySelector(".btn-send");
+      if (textSendButton) textSendButton.disabled = true;
       sendComposerMessage(text, text, info, room, recipientIds, mentionNames)
-        .catch(function (err) { showAppError(err); });
+        .catch(function (err) { showAppError(err); })
+        .then(function () {
+          composerSendInFlight = false;
+          if (textSendButton) textSendButton.disabled = false;
+          $("composerText").focus({ preventScroll: true });
+        });
       return;
     }
     var built = buildAliFallbackManifest(null);
@@ -3813,6 +4799,7 @@
       return;
     }
     var sendButton = e.target.querySelector(".btn-send");
+    composerSendInFlight = true;
     if (sendButton) sendButton.disabled = true;
     setVisualStatus("برفع الصور الأصلية لbucket خاص قبل إرسال الرسالة…");
     var uploaded = [];
@@ -3867,9 +4854,10 @@
           String((err && err.message) || err), true);
       });
     }).then(function () {
+      composerSendInFlight = false;
       if (sendButton) sendButton.disabled = false;
     });
-  });
+  }
 
   $("messages").addEventListener("keydown", function (e) {
     if ((e.key === "Enter" || e.key === " ") &&
@@ -3964,7 +4952,7 @@
     var nowLabel = fmtTime(new Date().toISOString());
     if (!unmerged.length) {
       systemMessage(state.roomId,
-        "فحص الردود " + nowLabel + ": لا جديد الآن. الردود الملصقة في «الردود والاعتماد» تظهر هنا بعد الفحص، والفحص التلقائي من البريد/الخادم يأتي مع الربط الخلفي لاحقًا.",
+        "فحص الردود " + nowLabel + ": لا جديد الآن. الردود الملصقة في «إدخال رد من خارج المقر» تظهر هنا بعد الفحص، والفحص التلقائي من البريد/الخادم يأتي مع الربط الخلفي لاحقًا.",
         "فحص ردود")
         .then(function () {
           $("lastCheckNote").textContent = "آخر فحص ردود: " + nowLabel + " — لا جديد. الفحص التلقائي الحقيقي يأتي مع الخادم الخلفي لاحقًا.";
@@ -3990,7 +4978,7 @@
     chain.then(function () {
       return systemMessage(state.roomId,
         "فحص الردود " + nowLabel + ": وصل " + unmerged.length +
-        " رد واتدمج في شات غرفته. الردود بانتظار اعتماد Ali في قسم «الردود والاعتماد» قبل أي تنفيذ.",
+        " رد واتدمج في شات غرفته. الردود بانتظار اعتماد Ali في قسم «إدخال رد من خارج المقر» قبل أي تنفيذ.",
         "فحص ردود");
     }).then(function () {
       $("lastCheckNote").textContent = "آخر فحص ردود: " + nowLabel + " — اتدمج " + unmerged.length + " رد.";
@@ -4395,7 +5383,8 @@
   });
 
   // ---------- اختصارات لوحة المفاتيح والدرج ----------
-  function closeSupportDrawer() {
+  function closeSupportDrawer(returnFocus) {
+    var closingTab = state.tab;
     state.tab = null;
     document.querySelectorAll(".support-tabs [data-tab]").forEach(function (b) {
       b.setAttribute("aria-selected", "false");
@@ -4403,6 +5392,10 @@
     ["team", "tasks", "memory", "responses", "log"].forEach(function (name) {
       $("tab-" + name).hidden = true;
     });
+    if (returnFocus && closingTab) {
+      var opener = document.querySelector('.support-tabs [data-tab="' + closingTab + '"]');
+      if (opener) opener.focus({ preventScroll: true });
+    }
   }
   function setSidebarCollapsed(collapsed) {
     document.body.classList.toggle("sidebar-collapsed", collapsed);
@@ -4450,7 +5443,8 @@
       var target = btns[Number(e.key) - 1];
       if (target) { e.preventDefault(); target.click(); }
     } else if (e.key === "Escape" && state.tab) {
-      closeSupportDrawer();
+      e.preventDefault();
+      closeSupportDrawer(true);
     }
   });
   $("discCancelBtn").addEventListener("click", closeDiscussionDialog);
@@ -4774,7 +5768,7 @@
 
   // ---------- التبويبات المساندة ----------
   document.querySelectorAll(".support-tabs [data-tab]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
+    btn.addEventListener("click", function (e) {
       var tab = btn.getAttribute("data-tab");
       var opening = state.tab !== tab;
       state.tab = opening ? tab : null;
@@ -4785,12 +5779,104 @@
         $("tab-" + name).hidden = !(opening && name === tab);
       });
       // الدرج ثابت فوق الشات، فلا تمرير للصفحة عند فتحه.
+      if (opening && tab === "tasks") {
+        // الافتراضي إنشاء مهمة. الضغط على عدّاد الاعتماد نفسه يفتح
+        // قسم الانتظار مباشرة ويمرر لأول بطاقة مستنية قرار Ali.
+        var fromBadge = e.target && e.target.closest &&
+          e.target.closest("#taskApprovalBadge");
+        var counts = updateTasksAccordionCounts();
+        if (fromBadge && counts.pendingApproval) {
+          openTasksSection("work");
+          var firstCard = document.querySelector(
+            "#approvalInboxList [data-approval-task]");
+          if (firstCard) firstCard.scrollIntoView({ block: "start" });
+        } else if (fromBadge && counts.awaitingAli) {
+          openTasksSection("proposals");
+          var firstProposal = document.querySelector(
+            "#suggestionAliInboxList [data-suggestion]") ||
+            document.querySelector("#proposalAliInboxList [data-proposal]");
+          if (firstProposal) firstProposal.scrollIntoView({ block: "start" });
+        } else {
+          openTasksSection("create");
+          var createBody = $("tasksAccCreateBody");
+          if (createBody) createBody.scrollTop = 0;
+        }
+      }
+      if (opening && tab === "responses") {
+        $("responsesCloseBtn").focus({ preventScroll: true });
+      }
       if (opening && tab === "memory") {
+        // الافتراضي عند كل فتح: مستنية قرارك إن فيه مقترحات،
+        // وإلا المعتمدة؛ قسم الإضافة مطوي دائمًا عند الفتح.
+        resetMemoryPanelForRoom();
+        memoryAwaitingInitialLoad = true;
+        renderMemory();
+        $("memoryCloseBtn").focus({ preventScroll: true });
         store.listRoomMemory().then(function (items) {
           state.roomMemory = items || [];
           renderMemory();
-        }).catch(function () { renderMemory(); });
+          memoryAwaitingInitialLoad = false;
+        }).catch(function () {
+          renderMemory();
+          memoryAwaitingInitialLoad = false;
+        });
       }
+    });
+  });
+
+
+  // أكورديون المهام: زر حقيقي لكل قسم، فتح قسم يقفل السابق،
+  // والأسهم/Home/End تتنقل بين الرؤوس الثلاثة. Escape العام يقفل
+  // الدرج ويرجع التركيز لزر «المهام» كما كان.
+  document.querySelectorAll("[data-tasks-acc]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openTasksSection(btn.getAttribute("data-tasks-acc"));
+    });
+    btn.addEventListener("keydown", function (e) {
+      var heads = Array.prototype.slice.call(
+        document.querySelectorAll("[data-tasks-acc]"));
+      var at = heads.indexOf(btn);
+      var target = null;
+      if (e.key === "ArrowDown") target = heads[(at + 1) % heads.length];
+      else if (e.key === "ArrowUp") {
+        target = heads[(at - 1 + heads.length) % heads.length];
+      } else if (e.key === "Home") target = heads[0];
+      else if (e.key === "End") target = heads[heads.length - 1];
+      if (target) { e.preventDefault(); target.focus(); }
+    });
+  });
+  $("tasksCloseBtn").addEventListener("click", function () {
+    closeSupportDrawer(true);
+  });
+
+  // أكورديون ذاكرة الغرفة بنفس نمط المهام: فتح قسم يقفل السابق،
+  // والأسهم/Home/End بين الرؤوس، وEscape العام يقفل الدرج ويرجع
+  // التركيز لزر «ذاكرة الغرفة» عبر closeSupportDrawer.
+  document.querySelectorAll("[data-memory-acc]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openMemorySection(btn.getAttribute("data-memory-acc"), true);
+    });
+    btn.addEventListener("keydown", function (e) {
+      var heads = Array.prototype.slice.call(
+        document.querySelectorAll("[data-memory-acc]"));
+      var at = heads.indexOf(btn);
+      var target = null;
+      if (e.key === "ArrowDown") target = heads[(at + 1) % heads.length];
+      else if (e.key === "ArrowUp") {
+        target = heads[(at - 1 + heads.length) % heads.length];
+      } else if (e.key === "Home") target = heads[0];
+      else if (e.key === "End") target = heads[heads.length - 1];
+      if (target) { e.preventDefault(); target.focus(); }
+    });
+  });
+  $("memoryCloseBtn").addEventListener("click", function () {
+    closeSupportDrawer(true);
+  });
+  document.querySelectorAll("[data-memory-filter]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      memorySectionTouched = true;
+      memoryKindFilter = btn.getAttribute("data-memory-filter") || "all";
+      renderMemory();
     });
   });
 
@@ -4907,6 +5993,201 @@
         showAppError(err);
         return refresh(false);
       });
+  });
+
+  // طلب اقتراح تعديل يدوي: إنشاء من Ali فقط وقت ما يضغط، بلا
+  // أي مؤقت أو تكرار. المتصل يوقظ بمنشن من جلسة Ali بصياغة تقول
+  // إن رد العضو عند Muse للفحص أولًا؛ وطلب Muse عبر الجسر يوقظ
+  // من كرسي Muse نفسه. ChatGPT/Claude نص للنسخ اليدوي فقط.
+  if ($("suggestionToggleBtn")) {
+    $("suggestionToggleBtn").addEventListener("click", function () {
+      setSuggestionFormOpen($("suggestionRequestFormWrap").hidden, false);
+    });
+  }
+  if ($("suggestionShortcutBtn")) {
+    $("suggestionShortcutBtn").addEventListener("click", function () {
+      openTasksSection("proposals");
+      setSuggestionFormOpen(true, false);
+      var box = document.querySelector(".suggestion-box");
+      if (box) box.scrollIntoView({ block: "start" });
+    });
+  }
+  if ($("suggestionCancelBtn")) {
+    $("suggestionCancelBtn").addEventListener("click", function () {
+      setSuggestionFormOpen(false, false);
+    });
+  }
+  if ($("suggestionRequestFormWrap")) {
+    $("suggestionRequestFormWrap").addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSuggestionFormOpen(false, false);
+      }
+    });
+  }
+  if ($("suggestionTemplate")) {
+    $("suggestionTemplate").addEventListener("change", function (e) {
+      var item = suggestionModule && suggestionModule.TOPIC_TEMPLATES.filter(
+        function (template) { return template.key === e.target.value; })[0];
+      if (item && $("suggestionTopic")) {
+        $("suggestionTopic").value = item.topic;
+        $("suggestionTopic").focus({ preventScroll: true });
+        $("suggestionTopic").select();
+      }
+    });
+  }
+  if ($("suggestionMemoryCountBtn")) {
+    $("suggestionMemoryCountBtn").addEventListener("click", function () {
+      var memoryTab = document.querySelector(
+        '.support-tabs [data-tab="memory"]');
+      if (memoryTab) memoryTab.click();
+      if (typeof openMemorySection === "function") {
+        openMemorySection("pending", true);
+      }
+    });
+  }
+  if ($("suggestionRequestForm")) {
+    $("suggestionRequestForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var fd = new FormData(e.target);
+      var dueRaw = String(fd.get("dueAt") || "");
+      var input = {
+        memberSeatId: String(fd.get("member") || ""),
+        roomId: String(fd.get("room") || state.roomId),
+        topic: String(fd.get("topic") || "").trim(),
+        reason: String(fd.get("reason") || "").trim(),
+        constraints: String(fd.get("constraints") || "").trim(),
+        kind: String(fd.get("kind") || "internal_task"),
+        dueAt: dueRaw ? new Date(dueRaw).toISOString() : null
+      };
+      var checked = suggestionModule
+        ? suggestionModule.validateRequest(input, state.seats, state.projects)
+        : { ok: false, errors: [{ message: "وحدة طلبات الاقتراح غير محملة." }] };
+      if (!checked.ok) {
+        showAppError(new Error(checked.errors.map(function (item) {
+          return item.message;
+        }).join(" ")));
+        return;
+      }
+      var submit = $("suggestionSubmitBtn");
+      if (submit) submit.disabled = true;
+      store.createSuggestionRequest(checked.request).then(function (request) {
+        if (request.manual) {
+          return refresh(false).then(function () {
+            setSuggestionFormOpen(false, false);
+            showAppError(new Error(
+              "اتسجل الطلب يدويًا لأن العضو غير متصل؛ انسخ نصه من بطاقته في «عند العضو» وابعهته بنفسك. لم يُرسل تلقائيًا."));
+          });
+        }
+        return wakeSuggestionMember(request).then(function () {
+          return refresh(false);
+        }).then(function () {
+          setSuggestionFormOpen(false, false);
+        }).catch(function (err) {
+          return refresh(false).then(function () {
+            throw new Error("اتسجل طلب الاقتراح، لكن رسالة الإيقاظ ما كملتش: " +
+              String((err && err.message) || err) +
+              " هتلاقي زر «ابعت رسالة الإيقاظ» في بطاقته.");
+          });
+        });
+      }).catch(showAppError).then(function () {
+        if (submit) submit.disabled = false;
+      });
+    });
+  }
+  document.querySelectorAll(
+    "#suggestionAliInboxList, #suggestionProgressList, #suggestionHistoryList"
+  ).forEach(function (list) {
+    list.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-suggestion-act]");
+      if (!btn || btn.disabled) return;
+      var card = btn.closest("[data-suggestion]");
+      var request = card && suggestionById(card.getAttribute("data-suggestion"));
+      if (!request) return;
+      var act = btn.getAttribute("data-suggestion-act");
+      if (act === "copy") {
+        var seat = seatById(request.memberSeatId);
+        var room = roomById(request.roomId);
+        var body = suggestionModule.buildRequestMessage(request, seat, room);
+        var hint = card.querySelector("[data-suggestion-copy-hint]");
+        var done = function () {
+          if (hint) hint.textContent = "اتنسخ؛ ابعته يدويًا للعضو غير المتصل.";
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(body).then(done).catch(function () {
+            window.prompt("انسخ نص طلب الاقتراح:", body);
+          });
+        } else {
+          window.prompt("انسخ نص طلب الاقتراح:", body);
+        }
+        return;
+      }
+      btn.disabled = true;
+      if (act === "wake") {
+        wakeSuggestionMember(request).then(function () {
+          return refresh(false);
+        }).catch(function (err) {
+          btn.disabled = false;
+          showAppError(err);
+        });
+        return;
+      }
+      if (act === "convert") {
+        store.convertSuggestionRequest(request.id).then(function () {
+          return refresh(false);
+        }).catch(function (err) {
+          btn.disabled = false;
+          showAppError(new Error(
+            "الاعتماد مسجل، لكن التحويل لسه ما كملش: " +
+            String((err && err.message) || err)));
+          return refresh(false);
+        });
+        return;
+      }
+      var noteInput = card.querySelector("[data-suggestion-note]");
+      var note = noteInput ? noteInput.value.trim() : "";
+      var checked = suggestionModule.validateAliDecision(request, act, note);
+      if (!checked.ok) {
+        btn.disabled = false;
+        showAppError(new Error(checked.errors.map(function (item) {
+          return item.message;
+        }).join(" ")));
+        if (noteInput) noteInput.focus();
+        return;
+      }
+      card.querySelectorAll("[data-suggestion-act]").forEach(function (button) {
+        button.disabled = true;
+      });
+      store.decideSuggestionRequest(
+        request.id, act, note, request.replyVersion
+      ).then(function (decided) {
+        if (act === "approve") {
+          return store.convertSuggestionRequest(decided.id).catch(function (err) {
+            return refresh(false).then(function () {
+              throw new Error("تمام، اعتمادك اتسجل، لكن التحويل لسه ما كملش: " +
+                String((err && err.message) || err) +
+                " هتلاقي زر «كمّل التحويل» في سجل الاقتراح. لا تنفيذ بدأ.");
+            });
+          });
+        }
+        if (act === "changes" && !decided.manual) {
+          return wakeSuggestionMember(decided).catch(function (err) {
+            return refresh(false).then(function () {
+              throw new Error("طلب التعديل اتسجل بملحوظتك، لكن إيقاظ العضو ما كملش: " +
+                String((err && err.message) || err) +
+                " هتلاقي زر إعادة الإيقاظ في بطاقته.");
+            });
+          });
+        }
+        return decided;
+      }).then(function () {
+        return refresh(false);
+      }).catch(function (err) {
+        showAppError(err);
+        return refresh(false);
+      });
+    });
   });
 
   $("approvalInboxList").addEventListener("click", function (e) {
@@ -5078,10 +6359,15 @@
   $("copyPacketBtn").addEventListener("click", function () {
     $("packetText").select();
     copyText($("packetText").value, $("copyHint"),
-      "نُسخت الحزمة. سلّمها للعضو بطريقته، ورده الصقه في «الردود والاعتماد» ثم اضغط «فحص الردود».");
+      "نُسخت الحزمة. سلّمها للعضو بطريقته، ورده الصقه في «إدخال رد من خارج المقر» ثم اضغط «فحص الردود».");
   });
 
-  // ---------- الردود والاعتماد ----------
+  // ---------- إدخال رد من خارج المقر ----------
+  $("responsesCloseBtn").addEventListener("click", function () {
+    closeSupportDrawer(true);
+  });
+  $("responseSeat").addEventListener("change", updateResponseConnectedHint);
+  $("responseShowConnected").addEventListener("change", renderResponseSeatOptions);
   $("addResponseForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var fd = new FormData(e.target);
@@ -5171,24 +6457,26 @@
 
 
   // ---------- أحداث ذاكرة الغرفة ----------
-  $("addMemoryForm").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var kind = $("addMemoryKind").value;
-    var body = $("addMemoryBody").value.trim();
-    if (!body) return;
-    store.addRoomMemory({
-      roomId: state.roomId, kind: kind, body: body.slice(0, 1000),
-      sourceMessageId: "", status: "approved", proposedBy: "ali"
-    }).then(function () {
-      return store.logActivity("Ali", "ذاكرة غرفة",
-        "ضيف عنصرًا معتمدًا لذاكرة الغرفة: «" + body.slice(0, 120) + "».", state.roomId);
-    }).then(function () {
-      e.target.reset();
-      return refresh(false);
-    }).catch(function (err) { showAppError(err); });
-  });
-
-  $("memoryList").addEventListener("click", function (e) {
+  // لا نموذج إضافة: قرار Ali الصريح يسجله Muse مباشرة approved من
+  // رسالة Ali في الغرفة أو نقاشه الرئيسي مع Muse، واقتراحات الفريق
+  // تمر ببوابة Muse ثم قرار Ali هنا اعتمادًا أو رفضًا.
+  $("memoryAccordion").addEventListener("click", function (e) {
+    var openSectionBtn = e.target.closest("[data-memory-open-section]");
+    if (openSectionBtn) {
+      openMemorySection(openSectionBtn.getAttribute("data-memory-open-section"), true);
+      return;
+    }
+    var toggleBtn = e.target.closest("[data-memory-toggle]");
+    if (toggleBtn) {
+      memorySectionTouched = true;
+      var toggleId = toggleBtn.getAttribute("data-memory-toggle");
+      memoryExpandedIds[toggleId] = !memoryExpandedIds[toggleId];
+      renderMemory();
+      var restoredToggle = document.querySelector(
+        '[data-memory-toggle="' + toggleId + '"]');
+      if (restoredToggle) restoredToggle.focus({ preventScroll: true });
+      return;
+    }
     var btn = e.target.closest("[data-mem-act]");
     if (!btn) return;
     var card = btn.closest("[data-memory]");
@@ -5208,7 +6496,7 @@
     }
     if (act !== "approve" && act !== "reject") return;
     var approved = act === "approve";
-    store.updateRoomMemoryStatus(id, approved ? "approved" : "rejected").then(function () {
+    store.updateRoomMemoryStatus(id, approved ? "approved" : "ali_rejected").then(function () {
       return store.logActivity("Ali", "ذاكرة غرفة",
         (approved ? "اعتمد" : "رفض") + " مقترح ذاكرة: «" + item.body.slice(0, 120) + "».",
         item.roomId);

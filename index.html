@@ -147,7 +147,7 @@
     <button type="button" role="tab" data-tab="team" aria-selected="false">الفريق</button>
     <button type="button" role="tab" data-tab="tasks" aria-selected="false">المهام <span class="tab-badge" id="taskApprovalBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="memory" aria-selected="false">ذاكرة الغرفة <span class="tab-badge" id="memoryBadge" hidden></span></button>
-    <button type="button" role="tab" data-tab="responses" aria-selected="false">الردود والاعتماد <span class="tab-badge" id="pendingBadge" hidden></span></button>
+    <button type="button" role="tab" data-tab="responses" aria-selected="false">إدخال رد من خارج المقر <span class="tab-badge" id="pendingBadge" hidden></span></button>
     <button type="button" role="tab" data-tab="log" aria-selected="false">سجل القرارات</button>
   </nav>
       <details class="add-room">
@@ -230,10 +230,14 @@
               aria-label="اختيار صور أو فيديو أو ملفات للإرفاق">
           </div>
           <div class="chat-attach-tray" id="chatAttachTray" hidden>
-            <p class="chat-attach-privacy"><b>خصوصية:</b> في الصور والفيديو قص/اخفِ ما خارج النطاق وأي سر أو نافذة خاصة قبل الإرسال؛ أي شيء ظاهر أو مسموع يصبح جزءًا من السجل ويصل للأعضاء المختارين كمرفق. الحدود: صورة PNG/JPG ≤5MB، فيديو MP4/WebM/MOV ≤20MB، ملف PDF/TXT/MD/CSV/JSON/DOCX/XLSX/PPTX ≤10MB، حتى 3 مرفقات وإجمالي 25MB، بالأصل بلا تصغير.</p>
+            <div class="chat-attach-head">
+              <span class="chat-attach-title">📎 مرفقات جاهزة</span>
+              <span class="chat-attach-summary" id="chatAttachSummary"></span>
+              <span class="chat-attach-privacy" title="قص/اخفِ أي سر أو نافذة خاصة أو محتوى خارج النطاق؛ أي شيء ظاهر أو مسموع يصل للمستقبلين ويصبح جزءًا من السجل. الحدود: صورة PNG/JPG ≤5MB، فيديو MP4/WebM/MOV ≤20MB، ملف PDF/TXT/MD/CSV/JSON/DOCX/XLSX/PPTX ≤10MB، حتى 3 مرفقات وإجمالي 25MB، بالأصل بلا تصغير.">🔒 راجعها قبل الإرسال — خاصة، بلا رابط عام</span>
+            </div>
             <div class="chat-attach-list" id="chatAttachList" aria-live="polite"></div>
-            <p class="hint chat-attach-status" id="chatAttachStatus" role="status" aria-live="polite"></p>
           </div>
+          <p class="chat-attach-status" id="chatAttachStatus" role="status" aria-live="polite" hidden></p>
           <details class="visual-fallback" id="visualFallback">
             <summary>بصري: Muse يرفع افتراضيًا · رفع Ali fallback بعد 3 فشل موثقة</summary>
             <div class="visual-fallback-body">
@@ -289,163 +293,293 @@
     <div class="seats-grid" id="seatsGrid"></div>
   </section>
 
-  <section id="tab-tasks" class="support-panel" hidden>
-    <div class="section-head">
-      <h2>المهام</h2>
-      <p>مهام كل غرفة لوحدها. النقاش والبحث والاقتراح داخل المقر مهمة داخلية آمنة بلا اعتماد. أي فولدر أو قراءة/تعديل ملفات أو إرسال/نشر/دفع/تغيير حساب خارجي مهمة تنفيذ: بطاقة واحدة بنطاقها الدقيق واعتماد Ali مرة واحدة قبل الاستلام، ولا allow-always.</p>
+  <section id="tab-tasks" class="support-panel tasks-panel" hidden aria-labelledby="tasksPanelTitle">
+    <div class="section-head tasks-panel-head">
+      <div>
+        <h2 id="tasksPanelTitle">المهام</h2>
+        <p>ابدأ بإنشاء المهمة؛ المهام والاعتماد والمقترحات مطوية لحد ما تدوس عليها.</p>
+      </div>
+      <button class="btn btn-ghost-light tasks-panel-close" id="tasksCloseBtn" type="button" aria-label="إغلاق لوحة المهام">✕ إغلاق</button>
     </div>
 
-    <section class="proposal-inbox proposal-ali-inbox" aria-labelledby="proposalAliInboxTitle">
-      <div class="approval-inbox-head">
-        <h3 id="proposalAliInboxTitle">اقتراحات مستنية مراجعتك</h3>
-        <span class="hint" id="proposalAliInboxCount"></span>
-      </div>
-      <p class="hint">لا يصل هنا إلا اقتراح عدّى التحقق الآلي ومرّره الرئيس Muse أو نائب بوابة مستقل بقائمة معايير كاملة على نسخته وبصمته الدقيقتين. «اعتماد كتاسك» هو اعتماد المهمة الواحدة نفسه إن كان النطاق تنفيذيًا، ويحوّل الاقتراح إلى بطاقة واحدة بنفس النطاق؛ لا خطوة اعتماد مكررة ولا allow-always. راجع أيضًا «ما لم يُثبت بعد» قبل القرار.</p>
-      <p class="task-migration-note" id="proposalMigrationNote" role="status" hidden></p>
-      <div class="proposal-list" id="proposalAliInboxList"></div>
-    </section>
-
-    <section class="proposal-inbox proposal-president-inbox" aria-labelledby="proposalPresidentInboxTitle">
-      <div class="approval-inbox-head">
-        <h3 id="proposalPresidentInboxTitle">عند الرئيس / نائب البوابة — إشراف فقط</h3>
-        <span class="hint" id="proposalPresidentInboxCount"></span>
-      </div>
-      <p class="hint">هذه الاقتراحات لم تصل لقرارك بعد وليست في «مستني اعتمادك». الرئيس Muse يقرر من كرسي الجسر، وإن كان هو المقترح أو تعارض مع المنفذ/مراجع النتيجة فالنائب المستقل المعيّن هو من يقرر؛ لا أزرار تمرير هنا حتى لا ينتحل Ali قرار الرئيس. التمرير ليس اعتماد تنفيذ.</p>
-      <div class="proposal-list" id="proposalPresidentInboxList"></div>
-    </section>
-
-    <section class="proposal-inbox proposal-history" aria-labelledby="proposalHistoryTitle">
-      <div class="approval-inbox-head">
-        <h3 id="proposalHistoryTitle">سجل الاقتراحات</h3>
-        <span class="hint" id="proposalHistoryCount"></span>
-      </div>
-      <p class="hint">طلبات التعديل والرفض والاقتراحات المحوّلة لمهمة، بأسباب الرئيس وAli وسجل الأدلة الخام. تعديل المقترح بعد أي تمرير يرفع النسخة ويبطل التمرير ويعيده للرئيس.</p>
-      <div class="proposal-list" id="proposalHistoryList"></div>
-    </section>
-
-    <section class="approval-inbox" aria-labelledby="approvalInboxTitle">
-      <div class="approval-inbox-head">
-        <h3 id="approvalInboxTitle">مستني اعتمادك</h3>
-        <span class="hint" id="approvalInboxCount"></span>
-      </div>
-      <p class="hint">كل بطاقة تسمي المهمة والفولدر الدقيق إن وجد وقراءة أم تعديل والملفات/النطاق وأي فعل خارجي والنتيجة والمنفذ والمراجع وحالة المراجعة. «اعتمد مرة» لهذه النسخة فقط؛ أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>
-      <p class="task-migration-note" id="taskMigrationNote" role="status" hidden></p>
-      <div class="approval-list" id="approvalInboxList"></div>
-    </section>
-
-    <form id="addTaskForm" class="card form-card">
-      <h3>مهمة جديدة</h3>
-      <label>عنوان المهمة
-        <input name="title" required maxlength="140" placeholder="مثال: مراجعة نصوص صفحة">
-      </label>
-      <label>المطلوب بالتفصيل
-        <textarea name="description" rows="3" placeholder="ما الذي يجب أن يفعله العضو بالضبط؟"></textarea>
-      </label>
-      <label>معايير القبول
-        <textarea name="criteria" rows="2" placeholder="كيف نعرف أن المهمة تمت صح؟"></textarea>
-      </label>
-      <fieldset class="task-scope-fields">
-        <legend>نطاق التنفيذ وبطاقة الاعتماد</legend>
-        <p class="hint">الافتراضي الآمن: داخلية بلا فولدر ولا تنفيذ خارجي. Antigravity افتراضيًا فولدر اختبار فقط ولا تنفيذ خارجي؛ وإن كتبت فولدر الاختبار هنا فهو ما زال نطاق تنفيذ يظهر في البطاقة وينتظر اعتمادك مرة واحدة.</p>
+    <div class="tasks-accordion">
+    <section class="tasks-acc-item is-open" data-tasks-section="create">
+      <h3 class="tasks-acc-head">
+        <button type="button" class="tasks-acc-toggle" id="tasksAccCreateBtn" data-tasks-acc="create" aria-expanded="true" aria-controls="tasksAccCreateBody">
+          <span class="tasks-acc-title">إنشاء مهمة</span>
+          <span class="tasks-acc-count" id="tasksAccCreateCount">الأساس</span>
+          <span class="tasks-acc-chevron" aria-hidden="true">▾</span>
+        </button>
+      </h3>
+      <div class="tasks-acc-body" id="tasksAccCreateBody" role="region" aria-labelledby="tasksAccCreateBtn">
+        <p class="tasks-create-note">داخلية آمنة: نقاش/بحث/اقتراح داخل المقر بلا اعتماد. تنفيذ: فولدر أو ملفات أو فعل خارجي، وتحتاج اعتماد Ali مرة واحدة على نطاقها الدقيق قبل الاستلام، ولا allow-always.</p>
+        <p class="suggestion-shortcut"><button type="button" class="btn btn-ghost-light" id="suggestionShortcutBtn">اطلب اقتراح تعديل من عضو بعينه</button> <span class="hint">يدوي وقت ما تحب؛ رد العضو يعدي على Muse الأول ثم يطلع لك للقرار.</span></p>
+      <form id="addTaskForm" class="card form-card">
+        <h3>مهمة جديدة</h3>
+        <label>عنوان المهمة
+          <input name="title" required maxlength="140" placeholder="مثال: مراجعة نصوص صفحة">
+        </label>
+        <label>المطلوب بالتفصيل
+          <textarea name="description" rows="3" placeholder="ما الذي يجب أن يفعله العضو بالضبط؟"></textarea>
+        </label>
+        <label>معايير القبول
+          <textarea name="criteria" rows="2" placeholder="كيف نعرف أن المهمة تمت صح؟"></textarea>
+        </label>
+        <fieldset class="task-scope-fields">
+          <legend>نطاق التنفيذ وبطاقة الاعتماد</legend>
+          <p class="hint">الافتراضي الآمن: داخلية بلا فولدر ولا تنفيذ خارجي. Antigravity افتراضيًا فولدر اختبار فقط ولا تنفيذ خارجي؛ وإن كتبت فولدر الاختبار هنا فهو ما زال نطاق تنفيذ يظهر في البطاقة وينتظر اعتمادك مرة واحدة.</p>
+          <div class="form-row">
+            <label>نوع المهمة
+              <select name="scopeKind" id="addTaskScopeKind">
+                <option value="internal" selected>داخلية آمنة: نقاش/بحث/اقتراح داخل المقر</option>
+                <option value="execution">تنفيذ: فولدر أو ملفات أو فعل خارجي</option>
+              </select>
+            </label>
+            <label>المراجع المستقل
+              <select name="reviewer" id="addTaskReviewer"></select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>الفولدر الدقيق إن وجد
+              <input name="workspacePath" maxlength="500" placeholder="مثال: D:\Ali Things\antigravity-test">
+            </label>
+            <label>الوصول للفولدر
+              <select name="workspaceAccess">
+                <option value="none" selected>لا وصول ملفات</option>
+                <option value="read">قراءة فقط</option>
+                <option value="edit">قراءة وتعديل</option>
+              </select>
+            </label>
+          </div>
+          <label>الملفات / النطاق بالضبط
+            <textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="لـAntigravity: مسار نسبي دقيق في كل سطر مثل index.html أو src/** — بلا نص حر أو أسرار. لغيره: حدود العمل المسموحة بالضبط"></textarea>
+          </label>
+          <label>أي إرسال / نشر / دفع / تغيير حساب خارجي
+            <textarea name="externalActions" rows="2" maxlength="2000" placeholder="اكتب الفعل الخارجي الدقيق والمستلم/الوجهة إن وجد، أو اتركه فارغًا ليعني: لا فعل خارجي"></textarea>
+          </label>
+          <label>النتيجة المتوقعة
+            <textarea name="expectedResult" rows="2" maxlength="2000" placeholder="ما الذي سيُسلَّم كمرجع artifact ونسخة/بصمة للمراجعة المستقلة؟"></textarea>
+          </label>
+        </fieldset>
         <div class="form-row">
-          <label>نوع المهمة
-            <select name="scopeKind" id="addTaskScopeKind">
-              <option value="internal" selected>داخلية آمنة: نقاش/بحث/اقتراح داخل المقر</option>
-              <option value="execution">تنفيذ: فولدر أو ملفات أو فعل خارجي</option>
-            </select>
+          <label>الغرفة / المشروع
+            <select name="room" id="addTaskRoom"></select>
           </label>
-          <label>المراجع المستقل
-            <select name="reviewer" id="addTaskReviewer"></select>
+          <label>إسناد إلى
+            <select name="assignee" id="addTaskAssignee"></select>
           </label>
+          <button class="btn btn-accent" type="submit">إضافة المهمة</button>
         </div>
-        <div class="form-row">
-          <label>الفولدر الدقيق إن وجد
-            <input name="workspacePath" maxlength="500" placeholder="مثال: D:\Ali Things\antigravity-test">
-          </label>
-          <label>الوصول للفولدر
-            <select name="workspaceAccess">
-              <option value="none" selected>لا وصول ملفات</option>
-              <option value="read">قراءة فقط</option>
-              <option value="edit">قراءة وتعديل</option>
-            </select>
-          </label>
-        </div>
-        <label>الملفات / النطاق بالضبط
-          <textarea name="scopeFiles" rows="2" maxlength="2000" placeholder="لـAntigravity: مسار نسبي دقيق في كل سطر مثل index.html أو src/** — بلا نص حر أو أسرار. لغيره: حدود العمل المسموحة بالضبط"></textarea>
-        </label>
-        <label>أي إرسال / نشر / دفع / تغيير حساب خارجي
-          <textarea name="externalActions" rows="2" maxlength="2000" placeholder="اكتب الفعل الخارجي الدقيق والمستلم/الوجهة إن وجد، أو اتركه فارغًا ليعني: لا فعل خارجي"></textarea>
-        </label>
-        <label>النتيجة المتوقعة
-          <textarea name="expectedResult" rows="2" maxlength="2000" placeholder="ما الذي سيُسلَّم كمرجع artifact ونسخة/بصمة للمراجعة المستقلة؟"></textarea>
-        </label>
-      </fieldset>
-      <div class="form-row">
-        <label>الغرفة / المشروع
-          <select name="room" id="addTaskRoom"></select>
-        </label>
-        <label>إسناد إلى
-          <select name="assignee" id="addTaskAssignee"></select>
-        </label>
-        <button class="btn btn-accent" type="submit">إضافة المهمة</button>
+      </form>
       </div>
-    </form>
+    </section>
+    <section class="tasks-acc-item" data-tasks-section="work">
+      <h3 class="tasks-acc-head">
+        <button type="button" class="tasks-acc-toggle" id="tasksAccWorkBtn" data-tasks-acc="work" aria-expanded="false" aria-controls="tasksAccWorkBody">
+          <span class="tasks-acc-title">المهام والاعتماد</span>
+          <span class="tasks-acc-count" id="tasksAccWorkCount">مستني اعتمادك: 0 · جارية: 0</span>
+          <span class="tasks-acc-chevron" aria-hidden="true">▾</span>
+        </button>
+      </h3>
+      <div class="tasks-acc-body" id="tasksAccWorkBody" role="region" aria-labelledby="tasksAccWorkBtn" hidden>
+      <section class="approval-inbox" aria-labelledby="approvalInboxTitle">
+        <div class="approval-inbox-head">
+          <h3 id="approvalInboxTitle">مستني اعتمادك</h3>
+          <span class="hint" id="approvalInboxCount"></span>
+        </div>
+        <p class="hint">كل بطاقة تسمي المهمة والفولدر الدقيق إن وجد وقراءة أم تعديل والملفات/النطاق وأي فعل خارجي والنتيجة والمنفذ والمراجع وحالة المراجعة. «اعتمد مرة» لهذه النسخة فقط؛ أي فولدر جديد أو نطاق أوسع أو خطوة خارجية إضافية يوقف التنفيذ ويحتاج اعتمادًا جديدًا.</p>
+        <p class="task-migration-note" id="taskMigrationNote" role="status" hidden></p>
+        <div class="approval-list" id="approvalInboxList"></div>
+      </section>
 
-    <div class="filters-row">
-      <label>الغرفة
-        <select id="taskRoomFilter"></select>
-      </label>
-      <label>العضو
-        <select id="taskSeatFilter"></select>
-      </label>
-    </div>
-    <div class="filters" id="taskFilters" role="group" aria-label="تصفية المهام بالحالة"></div>
-    <div class="tasks-list" id="tasksList"></div>
-
-    <div class="card" id="packet">
-      <h3>حزمة مهمة</h3>
-      <p class="hint">نص جاهز للتسليم لأي عضو: سياق غرفة المهمة وهدفها وقواعدها والمطلوب ومعايير القبول وصيغة الرد.</p>
-      <div class="form-row">
-        <label>المهمة
-          <select id="packetTask"></select>
+      <div class="filters-row">
+        <label>الغرفة
+          <select id="taskRoomFilter"></select>
         </label>
         <label>العضو
-          <select id="packetSeat"></select>
+          <select id="taskSeatFilter"></select>
         </label>
-        <button class="btn btn-accent" id="buildPacketBtn" type="button">توليد الحزمة</button>
-        <button class="btn btn-ghost-light" id="buildEvidencePacketBtn" type="button">طلب مراجعة بالأدلة الخام</button>
       </div>
-      <label class="packet-label">نص الحزمة
-        <textarea id="packetText" rows="14" readonly placeholder="اختر مهمة وعضوًا ثم اضغط «توليد الحزمة»."></textarea>
-      </label>
-      <div class="form-row">
-        <button class="btn btn-ghost-light" id="copyPacketBtn" type="button">نسخ الحزمة</button>
-        <span class="hint" id="copyHint" role="status"></span>
-        <p class="hint" id="evidencePacketHint">حزمة الأدلة الخام تُولَّد من أحداث task_evidence_events بتواقيت الخادم وأكواد الرفض، وملخص المنفذ فيها منفصل عن الوقائع. قبل تطبيق supabase/task-evidence.sql ستقول الواجهة صراحة إن السجل غير مفعّل ولن تدّعي أن أي نص خام.</p>
+      <div class="filters" id="taskFilters" role="group" aria-label="تصفية المهام بالحالة"></div>
+      <div class="tasks-list" id="tasksList"></div>
+      <div class="card" id="packet">
+        <h3>حزمة مهمة</h3>
+        <p class="hint">نص جاهز للتسليم لأي عضو: سياق غرفة المهمة وهدفها وقواعدها والمطلوب ومعايير القبول وصيغة الرد.</p>
+        <div class="form-row">
+          <label>المهمة
+            <select id="packetTask"></select>
+          </label>
+          <label>العضو
+            <select id="packetSeat"></select>
+          </label>
+          <button class="btn btn-accent" id="buildPacketBtn" type="button">توليد الحزمة</button>
+          <button class="btn btn-ghost-light" id="buildEvidencePacketBtn" type="button">طلب مراجعة بالأدلة الخام</button>
+        </div>
+        <label class="packet-label">نص الحزمة
+          <textarea id="packetText" rows="14" readonly placeholder="اختر مهمة وعضوًا ثم اضغط «توليد الحزمة»."></textarea>
+        </label>
+        <div class="form-row">
+          <button class="btn btn-ghost-light" id="copyPacketBtn" type="button">نسخ الحزمة</button>
+          <span class="hint" id="copyHint" role="status"></span>
+          <p class="hint" id="evidencePacketHint">حزمة الأدلة الخام تُولَّد من أحداث task_evidence_events بتواقيت الخادم وأكواد الرفض، وملخص المنفذ فيها منفصل عن الوقائع. قبل تطبيق supabase/task-evidence.sql ستقول الواجهة صراحة إن السجل غير مفعّل ولن تدّعي أن أي نص خام.</p>
+        </div>
       </div>
+      </div>
+    </section>
+    <section class="tasks-acc-item" data-tasks-section="proposals">
+      <h3 class="tasks-acc-head">
+        <button type="button" class="tasks-acc-toggle" id="tasksAccProposalsBtn" data-tasks-acc="proposals" aria-expanded="false" aria-controls="tasksAccProposalsBody">
+          <span class="tasks-acc-title">المقترحات والسجل</span>
+          <span class="tasks-acc-count" id="tasksAccProposalsCount">منتظرة: 0</span>
+          <span class="tasks-acc-chevron" aria-hidden="true">▾</span>
+        </button>
+      </h3>
+      <div class="tasks-acc-body" id="tasksAccProposalsBody" role="region" aria-labelledby="tasksAccProposalsBtn" hidden>
+      <section class="suggestion-box" aria-labelledby="suggestionBoxTitle">
+        <div class="suggestion-box-head">
+          <div>
+            <h3 id="suggestionBoxTitle">اطلب اقتراح تعديل</h3>
+            <p class="hint">مكان يدوي تطلب منه وقت ما تحب: اختر عضوًا بعينه وغرفة وموضوعًا أو سيبه عامًا. رد العضو يروح Muse الرئيس يفحصه ويكتب رأيه الأول، واللي يعدي بس يطلع لك «مستنية قرارك». مفيش طلب دوري ولا حاجة بتتبعت من نفسها؛ لو طلبت كل فترة فده قرارك كل مرة.</p>
+          </div>
+          <button type="button" class="btn btn-accent suggestion-toggle" id="suggestionToggleBtn" aria-expanded="false" aria-controls="suggestionRequestFormWrap">اطلب اقتراح تعديل</button>
+        </div>
+        <p class="suggestion-counts" id="suggestionCountsLine" role="status"></p>
+        <div class="suggestion-decision-tabs" role="group" aria-label="قرارات مستنية قرارك">
+          <span class="suggestion-decision-tab is-current" id="suggestionDecisionTab">اقتراحات تعديل مستنية قرارك: 0</span>
+          <button type="button" class="suggestion-decision-tab" id="suggestionMemoryCountBtn">ذاكرة الغرفة مستنية قرارك: 0</button>
+        </div>
+        <div id="suggestionRequestFormWrap" hidden>
+          <form id="suggestionRequestForm" class="suggestion-form">
+            <div class="form-row">
+              <label>العضو بعينه
+                <select name="member" id="suggestionMember" required></select>
+              </label>
+              <label>الغرفة / المشروع
+                <select name="room" id="suggestionRoom" required></select>
+              </label>
+            </div>
+            <div class="form-row">
+              <label>قالب موضوع اختياري
+                <select name="template" id="suggestionTemplate"></select>
+              </label>
+              <label>لو اعتمدته يتحول لإيه؟
+                <select name="kind" id="suggestionKind">
+                  <option value="internal_task" selected>مهمة داخلية آمنة</option>
+                  <option value="process_ui">تعديل واجهة / عملية كمهمة داخلية</option>
+                  <option value="execution_task">تنفيذ — صياغة نطاق ثم بوابة الاعتماد القائمة</option>
+                  <option value="room_memory">قرار ذاكرة غرفة دائم</option>
+                </select>
+              </label>
+            </div>
+            <label>الموضوع
+              <input name="topic" id="suggestionTopic" maxlength="300" value="اقتراح تعديل واحد يفيد المشروع دلوقتي" placeholder="مثال: اقتراح تعديل واحد يقلل لخبطة الواجهة">
+            </label>
+            <div class="form-row">
+              <label>سبب الطلب اختياري
+                <input name="reason" maxlength="1000" placeholder="ليه دلوقتي؟">
+              </label>
+              <label>قيود اختيارية
+                <input name="constraints" maxlength="1000" placeholder="مثال: بلا تكلفة، وبلا تغيير خارج المقر">
+              </label>
+              <label>موعد رد مقترح اختياري
+                <input name="dueAt" type="datetime-local">
+              </label>
+            </div>
+            <p class="hint" id="suggestionFormHint">المتصل يوقظ بمنشن في الغرفة. ChatGPT وClaude غير متصلين: هيتجهز نص الطلب للنسخ اليدوي ولا هيتقال إنه اتبعت. طلب Muse نفسه يطلع لك موسومًا «من Muse — بلا فحص رئيس» لأنه لا يفحص نفسه.</p>
+            <div class="suggestion-form-actions">
+              <button class="btn btn-accent" id="suggestionSubmitBtn" type="submit">ابعت الطلب للعضو</button>
+              <button class="btn btn-ghost-light" id="suggestionCancelBtn" type="button">إلغاء</button>
+            </div>
+          </form>
+        </div>
+        <p class="task-migration-note" id="suggestionMigrationNote" role="status" hidden></p>
+
+        <section class="suggestion-inbox suggestion-ali-inbox" aria-labelledby="suggestionAliTitle">
+          <div class="approval-inbox-head">
+            <h4 id="suggestionAliTitle">مستنية قرارك — اقتراحات تعديل</h4>
+            <span class="hint" id="suggestionAliCount"></span>
+          </div>
+          <p class="hint">هنا بس اللي عدّى فحص Muse ورأيه مكتوب، أو اقتراح Muse الموسوم بلا فحص رئيس. «تمام — اعتماد» يحوّله حسب نوعه ولا ينفذ تنفيذًا خارجيًا من نفسه؛ التنفيذي يروح لصياغة نطاق دقيق وبوابة الاعتماد القائمة.</p>
+          <div class="suggestion-list" id="suggestionAliInboxList"></div>
+        </section>
+
+        <section class="suggestion-inbox" aria-labelledby="suggestionProgressTitle">
+          <div class="approval-inbox-head">
+            <h4 id="suggestionProgressTitle">عند العضو / عند Muse للفحص</h4>
+            <span class="hint" id="suggestionProgressCount"></span>
+          </div>
+          <p class="hint">دي لسه مش طالبة قرارك. لو Muse رجّعها للعضو بسؤال محدد أو رفضها بسبب، هتشوف الحالة والسبب في السجل من غير إزعاج.</p>
+          <div class="suggestion-list" id="suggestionProgressList"></div>
+        </section>
+
+        <details class="suggestion-history">
+          <summary>سجل طلبات الاقتراح <span class="hint" id="suggestionHistoryCount"></span></summary>
+          <div class="suggestion-list" id="suggestionHistoryList"></div>
+        </details>
+      </section>
+
+      <h3 class="suggestion-divider">اقتراحات مهام كاملة من الأعضاء</h3>
+      <section class="proposal-inbox proposal-ali-inbox" aria-labelledby="proposalAliInboxTitle">
+        <div class="approval-inbox-head">
+          <h3 id="proposalAliInboxTitle">اقتراحات مستنية مراجعتك</h3>
+          <span class="hint" id="proposalAliInboxCount"></span>
+        </div>
+        <p class="hint">لا يصل هنا إلا اقتراح عدّى التحقق الآلي ومرّره الرئيس Muse أو نائب بوابة مستقل بقائمة معايير كاملة على نسخته وبصمته الدقيقتين. «اعتماد كتاسك» هو اعتماد المهمة الواحدة نفسه إن كان النطاق تنفيذيًا، ويحوّل الاقتراح إلى بطاقة واحدة بنفس النطاق؛ لا خطوة اعتماد مكررة ولا allow-always. راجع أيضًا «ما لم يُثبت بعد» قبل القرار.</p>
+        <p class="task-migration-note" id="proposalMigrationNote" role="status" hidden></p>
+        <div class="proposal-list" id="proposalAliInboxList"></div>
+      </section>
+
+      <section class="proposal-inbox proposal-president-inbox" aria-labelledby="proposalPresidentInboxTitle">
+        <div class="approval-inbox-head">
+          <h3 id="proposalPresidentInboxTitle">عند الرئيس / نائب البوابة — إشراف فقط</h3>
+          <span class="hint" id="proposalPresidentInboxCount"></span>
+        </div>
+        <p class="hint">هذه الاقتراحات لم تصل لقرارك بعد وليست في «مستني اعتمادك». الرئيس Muse يقرر من كرسي الجسر، وإن كان هو المقترح أو تعارض مع المنفذ/مراجع النتيجة فالنائب المستقل المعيّن هو من يقرر؛ لا أزرار تمرير هنا حتى لا ينتحل Ali قرار الرئيس. التمرير ليس اعتماد تنفيذ.</p>
+        <div class="proposal-list" id="proposalPresidentInboxList"></div>
+      </section>
+
+      <section class="proposal-inbox proposal-history" aria-labelledby="proposalHistoryTitle">
+        <div class="approval-inbox-head">
+          <h3 id="proposalHistoryTitle">سجل الاقتراحات</h3>
+          <span class="hint" id="proposalHistoryCount"></span>
+        </div>
+        <p class="hint">طلبات التعديل والرفض والاقتراحات المحوّلة لمهمة، بأسباب الرئيس وAli وسجل الأدلة الخام. تعديل المقترح بعد أي تمرير يرفع النسخة ويبطل التمرير ويعيده للرئيس.</p>
+        <div class="proposal-list" id="proposalHistoryList"></div>
+      </section>
+      </div>
+    </section>
     </div>
   </section>
-
-  <section id="tab-responses" class="support-panel" hidden>
-    <div class="section-head">
-      <h2>الردود والاعتماد</h2>
-      <p>الصق رد أي عضو وصل عبر طريقته، واضغط «فحص الردود» فوق لدمجه في شات غرفته. ثم يعتمده Ali أو يرفضه، ولا نتيجة تُنفَّذ برا قبل الاعتماد.</p>
+  <section id="tab-responses" class="support-panel manual-response-panel" hidden aria-labelledby="manualResponseTitle">
+    <div class="section-head manual-response-head">
+      <div>
+        <h2 id="manualResponseTitle">إدخال رد من خارج المقر</h2>
+        <p>لأعضاء غير متصلين مثل ChatGPT وClaude، أو رد وصلك خارج المقر. قائمة العضو تعرض غير المتصلين افتراضيًا. الرد يتحفظ هنا بانتظار فحصه واعتماد Ali؛ الحفظ وحده لا يدمجه في الشات ولا يجعله نتيجة معتمدة. الدمج يحصل بس لما تضغط «فحص الردود»، والاعتماد قرار منفصل بعده.</p>
+        <p class="manual-response-difference"><b>الفرق عن المهمة:</b> إنشاء/متابعة المهمة من بطاقة المهمة في الشات؛ هنا إدخال رد خارجي فقط.</p>
+      </div>
+      <button class="btn btn-ghost-light manual-response-close" id="responsesCloseBtn" type="button" aria-label="إغلاق إدخال رد من خارج المقر">✕ إغلاق</button>
     </div>
 
-    <form id="addResponseForm" class="card form-card">
-      <h3>رد جديد من عضو</h3>
+    <form id="addResponseForm" class="card form-card manual-response-form">
+      <h3>رد خارجي جديد</h3>
       <div class="form-row">
-        <label>المهمة
+        <label>المهمة المرتبطة
           <select name="task" id="responseTask" required></select>
         </label>
-        <label>العضو
-          <select name="seat" id="responseSeat" required></select>
+        <label>العضو صاحب الرد
+          <select name="seat" id="responseSeat" required aria-describedby="responseAllConnectedHint responseConnectedHint"></select>
         </label>
       </div>
-      <label>نص الرد
-        <textarea name="body" rows="6" required placeholder="الصق رد العضو كما وصل، دون تعديل."></textarea>
+      <label class="manual-response-show-connected">
+        <input type="checkbox" id="responseShowConnected">
+        <span>إظهار المتصلين — لرد وصل خارج المقر فقط</span>
       </label>
-      <button class="btn btn-accent" type="submit">حفظ الرد بانتظار الاعتماد</button>
+      <p class="manual-response-all-connected-hint" id="responseAllConnectedHint" role="status" hidden>كل الأعضاء متصلون وردودهم تأتي تلقائيًا. لو وصلك رد استثنائي خارج المقر، فعّل «إظهار المتصلين» فوق.</p>
+      <p class="manual-response-connected-hint" id="responseConnectedHint" role="status" hidden>العضو ده متصل ورده بييجي تلقائيًا؛ استخدم الإدخال اليدوي بس لو الرد وصلك خارج المقر.</p>
+      <label>نص الرد كما وصلك
+        <textarea name="body" rows="6" required placeholder="الصق رد العضو كما وصل خارج المقر، دون تعديل."></textarea>
+      </label>
+      <button class="btn btn-accent manual-response-submit" id="addResponseSubmitBtn" type="submit">حفظ الرد الخارجي بانتظار الفحص والاعتماد</button>
     </form>
 
     <div class="filters-row">
@@ -456,31 +590,68 @@
     <div class="responses-list" id="responsesList"></div>
   </section>
 
-  <section id="tab-memory" class="support-panel" hidden>
-    <div class="section-head">
-      <h2>ذاكرة الغرفة</h2>
-      <p>قرارات وحقائق وأسئلة مفتوحة موثقة بمصدرها في <b id="memoryRoomName">الغرفة الحالية</b>. الأعضاء يقترحون، وانت وحدك تعتمد أو ترفض، والمعتمد بس هو اللي يوصل كل عضو لما يصحى فما يكررش قرار محسوم ولا يناقضه.</p>
+  <section id="tab-memory" class="support-panel memory-panel" hidden aria-labelledby="memoryPanelTitle">
+    <div class="section-head memory-panel-head">
+      <div>
+        <h2 id="memoryPanelTitle">ذاكرة الغرفة <span class="memory-room-name" id="memoryRoomName">«الغرفة الحالية»</span></h2>
+        <p>اقتراحات الفريق تعدي على Muse الرئيس أولًا؛ اللي يمرّره بس يوصلك هنا، والمعتمد منك وحده يدخل سياق الأعضاء.</p>
+      </div>
+      <button class="btn btn-ghost-light memory-panel-close" id="memoryCloseBtn" type="button" aria-label="إغلاق ذاكرة الغرفة">✕ إغلاق</button>
     </div>
 
-    <form id="addMemoryForm" class="card form-card">
-      <h3>ضيف عنصر بنفسك</h3>
-      <div class="form-row">
-        <label>النوع
-          <select name="kind" id="addMemoryKind">
-            <option value="decision">قرار</option>
-            <option value="fact">حقيقة</option>
-            <option value="open_question">سؤال مفتوح</option>
-          </select>
-        </label>
-      </div>
-      <label>النص
-        <textarea name="body" id="addMemoryBody" rows="2" maxlength="1000" required placeholder="مثال: اتفقنا إن wake-up بالمنشن بس دلوقتي، والمناقشة الحرة مؤجلة."></textarea>
-      </label>
-      <button class="btn btn-accent" type="submit">ضيف كمعتمد</button>
-      <span class="hint">إضافتك انت معتمدة فورًا وتوصل الأعضاء في صحوتهم الجاية.</span>
-    </form>
+    <div class="memory-accordion" id="memoryAccordion">
+      <section class="memory-acc-item" data-memory-section="pending">
+        <h3 class="memory-acc-head">
+          <button type="button" class="memory-acc-toggle" id="memoryAccPendingBtn" data-memory-acc="pending" aria-expanded="false" aria-controls="memoryAccPendingBody">
+            <span class="memory-acc-title">مستنية قرارك</span>
+            <span class="memory-acc-count" id="memoryAccPendingCount">منتظرة: 0</span>
+            <span class="memory-acc-chevron" aria-hidden="true">▾</span>
+          </button>
+        </h3>
+        <div class="memory-acc-body" id="memoryAccPendingBody" role="region" aria-labelledby="memoryAccPendingBtn" hidden>
+          <p class="memory-section-note">دي بس الاقتراحات اللي Muse راجعها ومرّرها بملحوظة وتوصية، أو اقتراح من Muse نفسه موسوم «بلا مراجعة رئيس». قول تمام اعتماد أو لا رفض؛ قبل قرارك لا تدخل سياق أي عضو.</p>
+          <div class="memory-list" id="memoryPendingList"></div>
+        </div>
+      </section>
 
-    <div class="memory-list" id="memoryList"></div>
+      <section class="memory-acc-item is-open" data-memory-section="approved">
+        <h3 class="memory-acc-head">
+          <button type="button" class="memory-acc-toggle" id="memoryAccApprovedBtn" data-memory-acc="approved" aria-expanded="true" aria-controls="memoryAccApprovedBody">
+            <span class="memory-acc-title">المعتمدة — بتوصل للأعضاء</span>
+            <span class="memory-acc-count" id="memoryAccApprovedCount">المعتمدة: 0</span>
+            <span class="memory-acc-chevron" aria-hidden="true">▾</span>
+          </button>
+        </h3>
+        <div class="memory-acc-body" id="memoryAccApprovedBody" role="region" aria-labelledby="memoryAccApprovedBtn">
+          <div class="memory-filters" role="group" aria-label="تصفية الذاكرة المعتمدة بالنوع">
+            <button type="button" class="memory-filter is-selected" data-memory-filter="all" aria-pressed="true">الكل (0)</button>
+            <button type="button" class="memory-filter" data-memory-filter="decision" aria-pressed="false">قرارات (0)</button>
+            <button type="button" class="memory-filter" data-memory-filter="fact" aria-pressed="false">حقائق (0)</button>
+            <button type="button" class="memory-filter" data-memory-filter="open_question" aria-pressed="false">أسئلة مفتوحة (0)</button>
+          </div>
+          <div class="memory-list" id="memoryApprovedList"></div>
+        </div>
+      </section>
+
+      <section class="memory-acc-item" data-memory-section="president">
+        <h3 class="memory-acc-head">
+          <button type="button" class="memory-acc-toggle" id="memoryAccPresidentBtn" data-memory-acc="president" aria-expanded="false" aria-controls="memoryAccPresidentBody">
+            <span class="memory-acc-title">عند Muse للمراجعة والسجل</span>
+            <span class="memory-acc-count" id="memoryAccPresidentCount">عند Muse: 0 · سجل الرفض: 0</span>
+            <span class="memory-acc-chevron" aria-hidden="true">▾</span>
+          </button>
+        </h3>
+        <div class="memory-acc-body" id="memoryAccPresidentBody" role="region" aria-labelledby="memoryAccPresidentBtn" hidden>
+          <p class="memory-section-note">هنا اقتراحات الفريق قبل ما توصل لك: Muse يراجع المصدر والتكرار والتعارض والصياغة وهل تستحق ذاكرة دائمة، فيمرّرها بملحوظة إلى «مستنية قرارك» أو يرفضها بسبب مسجل. اللي هنا لا يطلب قرارك ولا يدخل سياق الأعضاء.</p>
+          <h4 class="memory-subhead">عند Muse للمراجعة</h4>
+          <div class="memory-list" id="memoryPresidentList"></div>
+          <h4 class="memory-subhead">سجل الرفض</h4>
+          <div class="memory-list" id="memoryRejectedList"></div>
+
+          <p class="memory-direct-note"><b>قراراتك تتسجل مباشرة</b> لما تقولها صراحة في الغرفة أو تطلب من Muse تسجيلها من نقاشك معاه، وتظهر في «المعتمدة» بوسم «قرار Ali — سُجل مباشرة». اقتراحات الفريق تعدي على Muse ثم قرارك، فلا نموذج إضافة هنا.</p>
+        </div>
+      </section>
+    </div>
   </section>
 
   <section id="tab-log" class="support-panel" hidden>
@@ -741,6 +912,19 @@
 
 <!-- مكتبة supabase-js الرسمية من CDN: تُستخدم فقط إن مُلئ config.js،
      وبالمفتاح العام anon/publishable وحده تحت حماية RLS -->
+<!-- تأكيد غرفة قبل إرسال سكرين ملصوق Ctrl+V فقط: يظهر قبل أي
+     رفع أو إرسال، والرجوع/Escape يبقي النص والمعاينات كما هي.
+     لا يظهر لرسالة نصية ولا لمرفق ملف عادي غير ملصوق. -->
+<dialog id="pasteConfirmDialog" class="paste-confirm-dialog" aria-labelledby="pasteConfirmTitle" aria-describedby="pasteConfirmSummary">
+  <h3 id="pasteConfirmTitle">تأكيد إرسال سكرين ملصوق</h3>
+  <p id="pasteConfirmSummary" class="paste-confirm-summary"></p>
+  <div id="pasteConfirmList" class="paste-confirm-list"></div>
+  <p class="paste-confirm-privacy"><b>خصوصية:</b> راجع السكرين نفسه قبل الإرسال؛ أي سر أو نافذة خاصة أو محتوى خارج النطاق ظاهر فيه سيصل للمستقبلين المذكورين ويصبح جزءًا من سجل الغرفة.</p>
+  <div class="paste-confirm-actions">
+    <button class="btn btn-ghost-light" type="button" id="pasteConfirmBackBtn">رجوع للمراجعة</button>
+    <button class="btn btn-send" type="button" id="pasteConfirmSendBtn">إرسال</button>
+  </div>
+</dialog>
 <dialog id="chatImageDialog" class="chat-image-dialog" aria-labelledby="chatImageTitle">
   <div class="chat-image-dialog-head">
     <strong id="chatImageTitle">صورة مرفقة</strong>
@@ -757,6 +941,7 @@
 <script src="visual-evidence.js"></script>
 <script src="chat-attachments.js"></script>
 <script src="task-proposals.js"></script>
+<script src="suggestion-requests.js"></script>
 <script src="store.js"></script>
 <!-- Markdown آمن لرسائل الأعضاء: نسخ مثبتة محليًا بإصدارات محددة
      وتراخيصها في vendor/، لا CDN متغير. انظر vendor/README.md -->

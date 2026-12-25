@@ -16,6 +16,8 @@
 //   task_evidence_events (أدلة claim/submit/review الخام بالتواقيت)
 //   task_proposals / task_proposal_evidence_events (اقتراح عضو ببوابة
 //   رئيس قبل Ali؛ الاقتراح ليس مهمة ولا يظهر عند Ali قبل التمرير)
+//   suggestion_requests (طلب اقتراح تعديل يدوي من Ali لعضو بعينه؛
+//   رد العضو عند Muse للفحص أولًا، ولا جدولة ولا طلب تلقائي أبدًا)
 //   discussion_sessions / discussion_replies (جلسات النقاش والنقد المتبادل)
 //
 // كل الدوال async (ترجع Promise) حتى لا يتغير كود الواجهة عند التبديل.
@@ -26,6 +28,7 @@
 
   var TASK_STATUSES = ["جديدة", "مسندة", "قيد التنفيذ", "بانتظار الرد", "بانتظار الاعتماد", "منجزة", "مرفوضة"];
   var taskWorkflow = window.HQTaskWorkflow || null;
+  var suggestionRequestsModule = window.HQSuggestionRequests || null;
   var RESPONSE_STATUSES = ["جديد", "قيد المراجعة", "معتمد", "مرفوض"];
   var METHODS = {
     chat: "محادثة Muse",
@@ -260,6 +263,7 @@
       taskEvidence: [],
       taskProposals: [],
       taskProposalEvidence: [],
+      suggestionRequests: [],
       discussions: [],
       discussionReplies: [],
       roomMemory: [],
@@ -365,6 +369,9 @@
     if (Array.isArray(old.taskProposalEvidence)) {
       fresh.taskProposalEvidence = old.taskProposalEvidence;
     }
+    if (Array.isArray(old.suggestionRequests)) {
+      fresh.suggestionRequests = old.suggestionRequests;
+    }
     return fresh;
   }
 
@@ -380,6 +387,7 @@
           if (!Array.isArray(db.taskEvidence)) db.taskEvidence = [];
           if (!Array.isArray(db.taskProposals)) db.taskProposals = [];
           if (!Array.isArray(db.taskProposalEvidence)) db.taskProposalEvidence = [];
+          if (!Array.isArray(db.suggestionRequests)) db.suggestionRequests = [];
           migrateInstinctSeats(db);
           if (db.__instinctMigrationChanged) {
             delete db.__instinctMigrationChanged;
@@ -779,6 +787,232 @@
       saveLocal(db);
       return Promise.resolve(proposal);
     },
+    // طلب اقتراح تعديل يدوي: Ali يطلب وقت ما يحب، بلا أي دورية.
+    // رد العضو عند Muse للفحص أولًا، واللي يعدي بس يطلع Ali.
+    listSuggestionRequests: function () {
+      var requests = (loadLocal().suggestionRequests || []).slice().sort(function (a, b) {
+        return String(b.createdAt).localeCompare(String(a.createdAt)) ||
+          String(b.id).localeCompare(String(a.id));
+      });
+      return Promise.resolve({ available: true, requests: requests });
+    },
+    createSuggestionRequest: function (input) {
+      var db = loadLocal();
+      if (!Array.isArray(db.suggestionRequests)) db.suggestionRequests = [];
+      if (!suggestionRequestsModule) {
+        return Promise.reject(new Error("وحدة طلبات الاقتراح غير محملة."));
+      }
+      var checked = suggestionRequestsModule.validateRequest(
+        input, db.seats, db.projects);
+      if (!checked.ok) {
+        var err = new Error(checked.errors.map(function (e) {
+          return e.message;
+        }).join(" "));
+        err.code = checked.errors[0] && checked.errors[0].code;
+        return Promise.reject(err);
+      }
+      var now = new Date().toISOString();
+      var request = Object.assign({}, checked.request, {
+        id: uid("suggestion"),
+        manual: checked.manual,
+        createdBy: "ali",
+        requestMessageId: "",
+        status: "awaiting_member",
+        reply: { problem: "", change: "", benefit: "", costRisk: "",
+          evidence: "", needs: "" },
+        replyVersion: 0,
+        replySourceMessageId: "",
+        repliedAt: null,
+        presidentDecision: "",
+        presidentRecommendation: "",
+        presidentNote: "",
+        improvedText: "",
+        presidentChecks: {},
+        presidentReviewedAt: null,
+        aliDecision: "",
+        aliNote: "",
+        aliDecidedAt: null,
+        convertedTaskId: "",
+        convertedMemoryId: "",
+        convertedAt: null,
+        createdAt: now,
+        updatedAt: now
+      });
+      db.suggestionRequests.unshift(request);
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
+    linkSuggestionRequestMessage: function (id, messageId) {
+      var db = loadLocal();
+      var request = (db.suggestionRequests || []).filter(function (x) {
+        return x.id === id;
+      })[0];
+      if (!request) return Promise.reject(new Error("suggestion_not_found"));
+      request.requestMessageId = messageId || "";
+      request.updatedAt = new Date().toISOString();
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
+    submitSuggestionReply: function (id, memberSeatId, replyInput) {
+      var db = loadLocal();
+      var request = (db.suggestionRequests || []).filter(function (x) {
+        return x.id === id;
+      })[0];
+      if (!request) return Promise.reject(new Error("suggestion_not_found"));
+      if (request.memberSeatId !== memberSeatId) {
+        return Promise.reject(new Error("suggestion_reply_wrong_member"));
+      }
+      if (["awaiting_member", "president_changes_requested",
+        "ali_changes_requested"].indexOf(request.status) === -1) {
+        return Promise.reject(new Error("suggestion_not_awaiting_member"));
+      }
+      var checked = suggestionRequestsModule.validateReply(replyInput);
+      if (!checked.ok) {
+        return Promise.reject(new Error(checked.errors.map(function (e) {
+          return e.message;
+        }).join(" ")));
+      }
+      request.reply = checked.reply;
+      request.replyVersion = (request.replyVersion || 0) + 1;
+      request.replySourceMessageId = checked.reply.sourceMessageId || "";
+      request.repliedAt = new Date().toISOString();
+      request.presidentDecision = "";
+      request.presidentRecommendation = "";
+      request.presidentNote = "";
+      request.improvedText = "";
+      request.presidentChecks = {};
+      request.presidentReviewedAt = null;
+      request.aliDecision = "";
+      request.aliNote = "";
+      request.aliDecidedAt = null;
+      request.status = memberSeatId === "muse"
+        ? "awaiting_ali" : "awaiting_president";
+      request.updatedAt = request.repliedAt;
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
+    reviewSuggestionRequest: function (id, reviewInput) {
+      var db = loadLocal();
+      var request = (db.suggestionRequests || []).filter(function (x) {
+        return x.id === id;
+      })[0];
+      if (!request) return Promise.reject(new Error("suggestion_not_found"));
+      if (request.status !== "awaiting_president") {
+        return Promise.reject(new Error("suggestion_not_awaiting_president"));
+      }
+      var checked = suggestionRequestsModule.validatePresidentReview(
+        request, reviewInput);
+      if (!checked.ok) {
+        return Promise.reject(new Error(checked.errors.map(function (e) {
+          return e.message;
+        }).join(" ")));
+      }
+      request.presidentDecision = checked.review.decision;
+      request.presidentRecommendation = checked.review.recommendation;
+      request.presidentNote = checked.review.note;
+      request.improvedText = checked.review.improvedText;
+      request.presidentChecks = checked.review.checks;
+      request.presidentReviewedAt = new Date().toISOString();
+      request.status = checked.review.decision === "pass" ? "awaiting_ali"
+        : checked.review.decision === "changes"
+          ? "president_changes_requested" : "president_rejected";
+      request.updatedAt = request.presidentReviewedAt;
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
+    decideSuggestionRequest: function (id, decision, note, expectedReplyVersion) {
+      var db = loadLocal();
+      var request = (db.suggestionRequests || []).filter(function (x) {
+        return x.id === id;
+      })[0];
+      if (!request) return Promise.reject(new Error("suggestion_not_found"));
+      if (request.status === "approved" && decision === "approve" &&
+          Number(expectedReplyVersion) === request.replyVersion) {
+        return Promise.resolve(request);
+      }
+      if (Number(expectedReplyVersion) !== request.replyVersion) {
+        return Promise.reject(new Error("suggestion_reply_version_mismatch"));
+      }
+      var checked = suggestionRequestsModule.validateAliDecision(
+        request, decision, note);
+      if (!checked.ok) {
+        return Promise.reject(new Error(checked.errors.map(function (e) {
+          return e.message;
+        }).join(" ")));
+      }
+      request.aliDecision = decision;
+      request.aliNote = checked.note;
+      request.aliDecidedAt = new Date().toISOString();
+      request.status = decision === "approve" ? "approved"
+        : decision === "changes" ? "ali_changes_requested" : "ali_rejected";
+      request.updatedAt = request.aliDecidedAt;
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
+    convertSuggestionRequest: function (id) {
+      var db = loadLocal();
+      if (!Array.isArray(db.suggestionRequests)) db.suggestionRequests = [];
+      if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
+      var request = db.suggestionRequests.filter(function (x) {
+        return x.id === id;
+      })[0];
+      if (!request) return Promise.reject(new Error("suggestion_not_found"));
+      if (request.convertedAt) return Promise.resolve(request);
+      if (request.status !== "approved") {
+        return Promise.reject(new Error("suggestion_not_approved"));
+      }
+      var plan = suggestionRequestsModule.conversionPlan(request);
+      var now = new Date().toISOString();
+      if (plan.type === "room_memory") {
+        var memory = db.roomMemory.filter(function (x) {
+          return x.sourceSuggestionId === request.id;
+        })[0];
+        if (!memory) {
+          memory = {
+            id: uid("mem"),
+            roomId: plan.roomId,
+            kind: plan.memoryKind,
+            body: plan.body,
+            sourceMessageId: request.replySourceMessageId || "",
+            sourceSuggestionId: request.id,
+            status: "approved",
+            proposedBy: plan.proposedBy,
+            presidentReviewNote: plan.presidentNote || null,
+            presidentRecommendation: plan.presidentRecommendation,
+            presidentReviewedBy: plan.presidentRecommendation ? "muse" : "",
+            presidentReviewedAt: plan.presidentRecommendation
+              ? request.presidentReviewedAt : null,
+            origin: "team_proposal",
+            sourceQuote: null,
+            recordedBy: "",
+            recordedAt: null,
+            createdAt: now,
+            decidedAt: now
+          };
+          db.roomMemory.unshift(memory);
+        }
+        request.convertedMemoryId = memory.id;
+      } else {
+        var task = db.tasks.filter(function (x) {
+          return x.sourceSuggestionId === request.id;
+        })[0];
+        if (!task) {
+          task = taskWorkflow
+            ? taskWorkflow.prepareNewTask(plan.task, now)
+            : Object.assign({}, plan.task);
+          task.id = uid("task");
+          task.sourceSuggestionId = request.id;
+          task.createdAt = now;
+          task.updatedAt = now;
+          db.tasks.unshift(task);
+        }
+        request.convertedTaskId = task.id;
+      }
+      request.convertedAt = now;
+      request.updatedAt = now;
+      saveLocal(db);
+      return Promise.resolve(request);
+    },
     claimTask: function (id, seatId, leaseSeconds) {
       var db = loadLocal();
       var index = db.tasks.map(function (x) { return x.id; }).indexOf(id);
@@ -1055,8 +1289,10 @@
       saveLocal(db);
       return Promise.resolve(reply);
     },
-    // ذاكرة الغرفة الموثقة: مقترحات الأعضاء proposed، واعتماد Ali وحده
-    // يجعلها approved فتدخل سياق الصحيان. إضافات Ali نفسه معتمدة فورًا.
+    // ذاكرة الغرفة الموثقة: اقتراح الفريق pending_president لمراجعة
+    // Muse أولًا، ثم pending_ali بعد تمريره؛ اقتراح Muse نفسه
+    // pending_ali بلا مراجعة ذاتية. اعتماد Ali وحده يجعلها approved
+    // فتدخل سياق الصحيان، وإضافته المباشرة الاستثنائية معتمدة فورًا.
     listRoomMemory: function (roomId) {
       var items = loadLocal().roomMemory || [];
       return Promise.resolve(roomId
@@ -1068,6 +1304,14 @@
       if (!Array.isArray(db.roomMemory)) db.roomMemory = [];
       item.id = uid("mem");
       item.createdAt = new Date().toISOString();
+      item.presidentReviewNote = item.presidentReviewNote || null;
+      item.presidentRecommendation = item.presidentRecommendation || null;
+      item.presidentReviewedBy = item.presidentReviewedBy || "";
+      item.presidentReviewedAt = item.presidentReviewedAt || null;
+      item.origin = item.origin || "team_proposal";
+      item.sourceQuote = item.sourceQuote || null;
+      item.recordedBy = item.recordedBy || "";
+      item.recordedAt = item.recordedAt || null;
       item.decidedAt = item.status === "approved" ? item.createdAt : null;
       db.roomMemory.unshift(item);
       saveLocal(db);
@@ -1078,7 +1322,8 @@
       var m = (db.roomMemory || []).filter(function (x) { return x.id === id; })[0];
       if (m) {
         m.status = status;
-        m.decidedAt = status === "proposed" ? null : new Date().toISOString();
+        m.decidedAt = ["approved", "ali_rejected", "president_rejected"]
+          .indexOf(status) !== -1 ? new Date().toISOString() : null;
         saveLocal(db);
       }
       return Promise.resolve(m || null);
@@ -1173,6 +1418,11 @@
         attempts: r.attempts || 0, lastError: r.last_error || "",
         notifiedAt: r.notified_at || "", repliedAt: r.replied_at || "",
         replyMessageId: r.reply_message_id || "",
+        // سطر الاستلام النظامي: null صف قديم قبل التفعيل، و[]
+        // صف جديد بلا حدث بعد (بانتظار)، وقائمة أحداث خادمية
+        // لكل مرفق. التمييز بين null و[] مقصود ولا يُطمس هنا.
+        attachmentReceipts: r.attachment_receipts === undefined
+          ? null : r.attachment_receipts,
         createdAt: r.created_at, updatedAt: r.updated_at
       };
     }
@@ -1353,6 +1603,10 @@
           ? null : r.president_reviewed_version,
         presidentReviewedHash: r.president_reviewed_hash || "",
         presidentReviewedAt: r.president_reviewed_at || null,
+        origin: r.origin || "team_proposal",
+        sourceQuote: r.source_quote || null,
+        recordedBy: r.recorded_by || "",
+        recordedAt: r.recorded_at || null,
         aliDecision: r.ali_decision || "",
         aliNote: r.ali_note || "",
         aliReviewedVersion: r.ali_reviewed_version == null
@@ -1385,6 +1639,69 @@
         summary: r.summary || "",
         occurredAt: r.occurred_at || ""
       };
+    }
+    function suggestionFromRow(r) {
+      return {
+        id: r.id,
+        memberSeatId: r.member_seat_id,
+        roomId: r.project_id,
+        topic: r.topic || "",
+        reason: r.reason || "",
+        constraints: r.constraints_text || "",
+        kind: r.kind || "internal_task",
+        dueAt: r.due_at || null,
+        manual: !!r.manual,
+        createdBy: r.created_by || "ali",
+        requestMessageId: r.request_message_id || "",
+        status: r.status || "awaiting_member",
+        reply: {
+          problem: r.reply_problem || "",
+          change: r.reply_change || "",
+          benefit: r.reply_benefit || "",
+          costRisk: r.reply_cost_risk || "",
+          evidence: r.reply_evidence || "",
+          needs: r.reply_needs || ""
+        },
+        replyVersion: r.reply_version || 0,
+        replySourceMessageId: r.reply_source_message_id || "",
+        repliedAt: r.replied_at || null,
+        presidentDecision: r.president_decision || "",
+        presidentRecommendation: r.president_recommendation || "",
+        presidentNote: r.president_note || "",
+        improvedText: r.president_improved_text || "",
+        presidentChecks: r.president_checks &&
+          typeof r.president_checks === "object" ? r.president_checks : {},
+        presidentReviewedAt: r.president_reviewed_at || null,
+        aliDecision: r.ali_decision || "",
+        aliNote: r.ali_note || "",
+        aliDecidedAt: r.ali_decided_at || null,
+        convertedTaskId: r.converted_task_id || "",
+        convertedMemoryId: r.converted_memory_id || "",
+        convertedAt: r.converted_at || null,
+        createdAt: r.created_at || "",
+        updatedAt: r.updated_at || ""
+      };
+    }
+    function isMissingSuggestionMigration(err) {
+      var raw = String((err && (err.message || err.details || err.hint)) || err || "");
+      return /suggestion_requests|create_hq_suggestion_request|submit_hq_suggestion_reply|review_hq_suggestion_request|decide_hq_suggestion_request|mark_hq_suggestion_converted|link_hq_suggestion_request_message|PGRST202|42P01|42703|does not exist|schema cache/i.test(raw);
+    }
+    function suggestionRpc(name, args) {
+      if (!client || typeof client.rpc !== "function") {
+        return Promise.reject(new Error("RPC غير متاحة في عميل Supabase."));
+      }
+      return client.rpc(name, args).then(function (res) {
+        if (res.error) {
+          if (isMissingSuggestionMigration(res.error)) {
+            throw new Error("ترحيل طلبات الاقتراح غير مطبق بعد؛ " +
+              "طبّق supabase/suggestion-requests.sql في مشروع ai-team-hq أولًا.");
+          }
+          throw res.error;
+        }
+        var row = Array.isArray(res.data) ? res.data[0] : res.data;
+        if (!row) throw new Error("لم ترجع RPC طلب الاقتراح أي صف.");
+        return suggestionFromRow(row);
+      });
     }
     function isMissingTaskProposalMigration(err) {
       var raw = String((err && (err.message || err.details || err.hint)) || err || "");
@@ -1432,6 +1749,14 @@
         id: r.id, roomId: r.project_id, kind: r.kind, body: r.body,
         sourceMessageId: r.source_message_id || "",
         status: r.status, proposedBy: r.proposed_by || "",
+        presidentReviewNote: r.president_review_note || null,
+        presidentRecommendation: r.president_recommendation || null,
+        presidentReviewedBy: r.president_reviewed_by || "",
+        presidentReviewedAt: r.president_reviewed_at || null,
+        origin: r.origin || "team_proposal",
+        sourceQuote: r.source_quote || null,
+        recordedBy: r.recorded_by || "",
+        recordedAt: r.recorded_at || null,
         createdAt: r.created_at, decidedAt: r.decided_at || null
       };
     }
@@ -1753,6 +2078,150 @@
           });
         });
       },
+      listSuggestionRequests: function () {
+        return rows(client.from("suggestion_requests").select("*")
+          .order("created_at", { ascending: false })
+          .limit(200)).then(function (rs) {
+            return { available: true, requests: rs.map(suggestionFromRow) };
+          }).catch(function (err) {
+            if (isMissingSuggestionMigration(err)) {
+              return { available: false, requests: [] };
+            }
+            return {
+              available: false, requests: [],
+              error: String((err && err.message) || err ||
+                "suggestion requests unavailable")
+            };
+          });
+      },
+      createSuggestionRequest: function (input) {
+        var req = suggestionRequestsModule
+          ? suggestionRequestsModule.normalizeRequest(input) : input;
+        return suggestionRpc("create_hq_suggestion_request", {
+          p_member_seat_id: req.memberSeatId,
+          p_project_id: req.roomId,
+          p_topic: req.topic,
+          p_reason: req.reason || "",
+          p_constraints: req.constraints || "",
+          p_kind: req.kind || "internal_task",
+          p_due_at: req.dueAt || null,
+          p_created_by: "ali"
+        });
+      },
+      linkSuggestionRequestMessage: function (id, messageId) {
+        return suggestionRpc("link_hq_suggestion_request_message", {
+          p_request_id: id,
+          p_message_id: messageId
+        });
+      },
+      // الرد والفحص عبر الجسر وحدهما خادميًا؛ هاتان الطريقتان هنا
+      // لتوحيد الواجهة مع المحلي وسترجعان رفض صلاحية صريحًا من
+      // جلسة Ali بدل ادعاء أن العضو أو Muse رد/فحص من المتصفح.
+      submitSuggestionReply: function (id, memberSeatId, replyInput) {
+        var reply = suggestionRequestsModule
+          ? suggestionRequestsModule.normalizeReply(replyInput) : replyInput;
+        return suggestionRpc("submit_hq_suggestion_reply", {
+          p_request_id: id,
+          p_member_seat_id: memberSeatId,
+          p_problem: reply.problem,
+          p_change: reply.change,
+          p_benefit: reply.benefit,
+          p_cost_risk: reply.costRisk,
+          p_evidence: reply.evidence,
+          p_needs: reply.needs,
+          p_source_message_id: reply.sourceMessageId || null
+        });
+      },
+      reviewSuggestionRequest: function (id, reviewInput) {
+        return suggestionRpc("review_hq_suggestion_request", {
+          p_request_id: id,
+          p_decision: reviewInput.decision,
+          p_recommendation: reviewInput.recommendation || "",
+          p_note: reviewInput.note || "",
+          p_improved_text: reviewInput.improvedText || "",
+          p_checks: reviewInput.checks || {}
+        });
+      },
+      decideSuggestionRequest: function (id, decision, note, expectedReplyVersion) {
+        return suggestionRpc("decide_hq_suggestion_request", {
+          p_request_id: id,
+          p_decision: decision,
+          p_note: note || "",
+          p_expected_reply_version: expectedReplyVersion
+        });
+      },
+      convertSuggestionRequest: function (id) {
+        return one(client.from("suggestion_requests").select("*")
+          .eq("id", id)).then(suggestionFromRow).then(function (request) {
+          if (request.convertedAt) return request;
+          if (request.status !== "approved") {
+            throw new Error("suggestion_not_approved");
+          }
+          if (!suggestionRequestsModule) {
+            throw new Error("وحدة طلبات الاقتراح غير محملة.");
+          }
+          var plan = suggestionRequestsModule.conversionPlan(request);
+          var marker = "[suggestion:" + request.id + "]";
+          var createConverted;
+          if (plan.type === "room_memory") {
+            createConverted = rows(client.from("room_memory").select("*")
+              .eq("project_id", plan.roomId)
+              .eq("proposed_by", plan.proposedBy)
+              .eq("status", "approved")
+              .eq("body", plan.body)
+              .limit(1)).then(function (existing) {
+              if (existing.length) return { memoryId: existing[0].id };
+              var row = {
+                project_id: plan.roomId,
+                kind: plan.memoryKind,
+                body: plan.body,
+                source_message_id: request.replySourceMessageId || null,
+                status: "approved",
+                proposed_by: plan.proposedBy,
+                decided_at: new Date().toISOString()
+              };
+              if (plan.presidentRecommendation) {
+                row.president_review_note = plan.presidentNote || null;
+                row.president_recommendation = plan.presidentRecommendation;
+                row.president_reviewed_by = "muse";
+                row.president_reviewed_at = request.presidentReviewedAt;
+              }
+              return one(client.from("room_memory").insert(row).select())
+                .then(function (created) { return { memoryId: created.id }; });
+            });
+          } else {
+            createConverted = rows(client.from("tasks").select("id,description")
+              .ilike("description", "%" + marker + "%")
+              .limit(1)).then(function (existing) {
+              if (existing.length) return { taskId: existing[0].id };
+              var args = Object.assign({
+                p_project_id: plan.task.roomId || null,
+                p_title: plan.task.title,
+                p_description: plan.task.description || "",
+                p_acceptance_criteria: plan.task.criteria || "",
+                p_assignee_seat_id: plan.task.assignee || null
+              }, taskScopeArgs(plan.task));
+              return rpcTask("create_hq_task", args).then(function (task) {
+                return { taskId: task.id };
+              });
+            });
+          }
+          return createConverted.then(function (converted) {
+            return suggestionRpc("mark_hq_suggestion_converted", {
+              p_request_id: id,
+              p_converted_task_id: converted.taskId || null,
+              p_converted_memory_id: converted.memoryId || null
+            });
+          });
+        }).catch(function (err) {
+          if (isMissingSuggestionMigration(err)) {
+            throw new Error("ترحيل طلبات الاقتراح غير مطبق بعد؛ " +
+              "طبّق supabase/suggestion-requests.sql في مشروع ai-team-hq أولًا. " +
+              "لم يُسجل تحويل ولم يبدأ تنفيذ.");
+          }
+          throw err;
+        });
+      },
       listTasks: function () {
         return rows(client.from("tasks").select("*")
           .order("created_at", { ascending: false })).then(function (rs) {
@@ -1996,7 +2465,8 @@
       updateRoomMemoryStatus: function (id, status) {
         return one(client.from("room_memory").update({
           status: status,
-          decided_at: status === "proposed" ? null : new Date().toISOString()
+          decided_at: ["approved", "ali_rejected", "president_rejected"]
+            .indexOf(status) !== -1 ? new Date().toISOString() : null
         }).eq("id", id).select()).then(roomMemoryFromRow);
       },
       deleteRoomMemory: function (id) {
@@ -2060,6 +2530,10 @@
       "updateTask", "getTaskApprovalAvailability", "getTaskEvidenceAvailability",
       "listTaskEvidence", "decideTaskApproval", "listTaskProposals",
       "listTaskProposalEvidence", "decideTaskProposal",
+      "listSuggestionRequests", "createSuggestionRequest",
+      "linkSuggestionRequestMessage", "submitSuggestionReply",
+      "reviewSuggestionRequest", "decideSuggestionRequest",
+      "convertSuggestionRequest",
       "claimTask", "submitTaskArtifact", "reviewTask", "listResponses", "createResponse", "updateResponse",
       "listDecisions", "createDecision", "listActivity", "logActivity",
       "listDiscussions", "createDiscussion", "updateDiscussion", "cancelDiscussion",
